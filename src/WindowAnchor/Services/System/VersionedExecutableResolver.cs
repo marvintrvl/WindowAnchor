@@ -76,6 +76,20 @@ internal static class VersionedExecutableResolver
         }
     }
 
+    internal static bool AreVersionSiblings(string first, string second)
+    {
+        if (!Path.IsPathFullyQualified(first) || !Path.IsPathFullyQualified(second) ||
+            !string.Equals(Path.GetFileName(first), Path.GetFileName(second), StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        string? firstDirectory = Path.GetDirectoryName(first);
+        string? secondDirectory = Path.GetDirectoryName(second);
+        return TryParseVersionDirectory(Path.GetFileName(firstDirectory), out _, out _) &&
+            TryParseVersionDirectory(Path.GetFileName(secondDirectory), out _, out _) &&
+            string.Equals(Path.GetDirectoryName(firstDirectory), Path.GetDirectoryName(secondDirectory),
+                StringComparison.OrdinalIgnoreCase);
+    }
+
     private static bool TryParseVersionDirectory(
         string? directoryName,
         out Version? version,

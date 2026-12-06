@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [1.7.0.3] - 2026-12-06
+
+### Fixed
+- Restore can reuse a running Discord window after an update changes its executable path (#22).
+- A missing active folder no longer blocks restoration of a multi-tab File Explorer entry (#21).
+
 ## [1.7.0.2] - 2026-11-24
 
 ### Fixed

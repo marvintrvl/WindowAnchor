@@ -23,7 +23,7 @@ internal static class WindowMatchResolver
             .OrderBy(candidate => candidate.Hwnd.ToInt64())
             .ToArray();
         int compatibleSameExecutableCount = live.Count(candidate =>
-            KindCompatible(saved, candidate) && ExecutableExact(saved, candidate));
+            KindCompatible(saved, candidate) && (ExecutableExact(saved, candidate) || VersionSibling(saved, candidate)));
 
         WindowMatchCandidate[] ordered = live
             .Select(candidate => Evaluate(
@@ -188,7 +188,13 @@ internal static class WindowMatchResolver
         }
 
         if (!executableExact)
-            return Candidate(saved, live, false, 0, WindowMatchConfidence.Ineligible, evidence, null);
+        {
+            if (!VersionSibling(saved, live))
+                return Candidate(saved, live, false, 0, WindowMatchConfidence.Ineligible, evidence, null);
+
+            Add(evidence, WindowMatchEvidenceKind.VersionedExecutableSibling, true, 0,
+                "The running version belongs to the same updated application installation.");
+        }
 
         string documentStem = SafeFileStem(saved.LaunchTargetPath);
         if (!string.IsNullOrWhiteSpace(documentStem) &&
@@ -290,6 +296,10 @@ internal static class WindowMatchResolver
 
         return true;
     }
+
+    private static bool VersionSibling(SavedWindowIdentity saved, LiveWindowIdentity live) =>
+        saved.MatchVersionSiblings && ProcessExact(saved, live) && ClassExact(saved, live) &&
+        VersionedExecutableResolver.AreVersionSiblings(saved.ExecutablePath, live.ExecutablePath);
 
     private static bool ExecutableExact(SavedWindowIdentity saved, LiveWindowIdentity live) =>
         !string.IsNullOrWhiteSpace(saved.ExecutablePath) &&

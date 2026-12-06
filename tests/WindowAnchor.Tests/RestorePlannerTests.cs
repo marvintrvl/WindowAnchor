@@ -627,8 +627,11 @@ public class RestorePlannerTests
         Assert.Equal($"shell:AppsFolder\\{aumid}", action.Arguments);
     }
 
-    [Fact]
-    public void Resolved_squirrel_path_matches_an_already_running_updated_window()
+    [Theory]
+    [InlineData("app-1.0.1148")]
+    [InlineData("app-1.0.1133")]
+    [InlineData("app-1.0.1140")]
+    public void Resolved_squirrel_path_matches_an_already_running_updated_window(string runningVersion)
     {
         const string savedExecutable =
             @"C:\Users\Person\AppData\Local\ChatCanary\app-1.0.1133\ChatCanary.exe";
@@ -640,7 +643,11 @@ public class RestorePlannerTests
             Snapshot(entry),
             new RestoreLiveInventory
             {
-                Windows = [Live(44, currentExecutable, "Friends", "EditorWindow")],
+                Windows =
+                [
+                    Live(44, currentExecutable.Replace("app-1.0.1148", runningVersion), "Friends", "EditorWindow"),
+                    Live(45, currentExecutable.Replace(@"Local\ChatCanary", @"Other\ChatCanary"), "Friends", "EditorWindow")
+                ],
                 Resources =
                 [
                     new RestoreResourceObservation(

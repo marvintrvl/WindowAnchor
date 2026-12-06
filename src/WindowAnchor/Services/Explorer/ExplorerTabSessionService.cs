@@ -477,7 +477,7 @@ internal sealed class ExplorerTabSessionService : IExplorerTabSessionCapture, IE
             dynamic dynamicBrowser = browser;
             string locationUrl = Convert.ToString(dynamicBrowser.LocationURL) ?? "";
             if (Uri.TryCreate(locationUrl, UriKind.Absolute, out Uri? uri) && uri.IsFile)
-                return Uri.UnescapeDataString(uri.LocalPath);
+                return uri.LocalPath;
             if (locationUrl.StartsWith("shell:", StringComparison.OrdinalIgnoreCase))
                 return locationUrl;
 
@@ -555,7 +555,7 @@ internal sealed class ExplorerTabSessionService : IExplorerTabSessionCapture, IE
         if (location.StartsWith("file:", StringComparison.OrdinalIgnoreCase) &&
             Uri.TryCreate(location, UriKind.Absolute, out Uri? uri) && uri.IsFile)
         {
-            normalized = Uri.UnescapeDataString(uri.LocalPath);
+            normalized = uri.LocalPath;
         }
         string? root = null;
         try { root = Path.GetPathRoot(normalized); }

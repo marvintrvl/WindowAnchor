@@ -164,6 +164,8 @@ public static class RestorePlanner
             {
                 savedIdentity = savedIdentity with
                 {
+                    MatchVersionSiblings = VersionedExecutableResolver.AreVersionSiblings(
+                        entry.ExecutablePath, observedExecutable.ResolvedTarget),
                     ExecutablePath = WindowIdentityExtractor.NormalizePath(
                         observedExecutable.ResolvedTarget)
                 };

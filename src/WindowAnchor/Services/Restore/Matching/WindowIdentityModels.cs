@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Text.Json.Serialization;
 using WindowAnchor.Models;
 
 namespace WindowAnchor.Services;
@@ -19,6 +20,8 @@ public readonly record struct WindowIdentityBounds(int Left, int Top, int Right,
 public sealed record SavedWindowIdentity
 {
     public string EntryId { get; init; } = "";
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool MatchVersionSiblings { get; init; }
     public string ExecutablePath { get; init; } = "";
     public string ProcessName { get; init; } = "";
     public string WindowClassName { get; init; } = "";
@@ -101,7 +104,8 @@ public enum WindowMatchEvidenceKind
     UserSelectedCandidate,
     MonitorIdExact,
     GeometrySimilarity,
-    NoSupportedFallback
+    NoSupportedFallback,
+    VersionedExecutableSibling
 }
 
 /// <summary>One explained signal used while scoring a live-window candidate.</summary>

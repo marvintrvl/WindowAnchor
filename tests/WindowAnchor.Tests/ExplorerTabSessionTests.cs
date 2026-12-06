@@ -79,6 +79,33 @@ public class ExplorerTabSessionTests
         Assert.DoesNotContain(planned.Actions, action => action.Kind == RestoreActionKind.OpenResource);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Missing_active_folder_does_not_block_the_other_saved_tabs(bool explorerIsOpen)
+    {
+        WorkspaceEntry entry = ExplorerEntry();
+        WindowRecord other = ExplorerRecord();
+        other.FolderPath = @"C:\Other";
+        other.TitleSnippet = "Other - File Explorer";
+        RestorePlan plan = RestorePlanner.Build(Snapshot(entry), new RestoreLiveInventory
+        {
+            Windows = explorerIsOpen ? [WindowIdentityExtractor.FromLive(new IntPtr(42), 4242, other)] : [],
+            Resources =
+            [
+                new(0, RestoreResourceKind.Executable, RestoreResourceAvailability.Available, entry.ExecutablePath),
+                new(0, RestoreResourceKind.LaunchTarget, RestoreResourceAvailability.Missing)
+            ]
+        }, new RestoreMonitorTopology(), RestoreMode.Resume);
+
+        RestorePlanEntry planned = Assert.Single(plan.Entries);
+        Assert.Empty(planned.BlockingErrors);
+        Assert.Contains(planned.Actions, action => action.Kind == RestoreActionKind.RestoreExplorerTabs);
+        Assert.Equal(!explorerIsOpen, planned.Actions.Any(action =>
+            action.Kind == RestoreActionKind.LaunchApplication && action.Target == entry.ExecutablePath));
+        Assert.DoesNotContain(planned.Actions, action => action.Kind == RestoreActionKind.OpenResource);
+    }
+
     [Fact]
     public void Move_existing_policy_does_not_create_explorer_tabs()
     {
