@@ -8,6 +8,38 @@ namespace WindowAnchor.Tests;
 
 public class ExplorerTabSessionTests
 {
+    private const string DocumentsLibrary = @"shell:::{031E4825-7B94-4DC3-B131-E946B44C8DD5}\Documents.library-ms";
+
+    [Fact]
+    public void Capture_and_restore_preserve_the_library_namespace()
+    {
+        string parsingName = DocumentsLibrary["shell:".Length..];
+        const string physicalDocuments = "file:///C:/Users/Test/Documents";
+
+        Assert.Equal(DocumentsLibrary, ExplorerTabSessionService.ResolveCapturedLocation(parsingName, ""));
+        Assert.Equal(DocumentsLibrary, ExplorerTabSessionService.ResolveCapturedLocation(physicalDocuments, parsingName));
+        Assert.True(ExplorerTabSessionService.LocationsEqual(parsingName, DocumentsLibrary));
+        Assert.False(ExplorerTabSessionService.LocationsEqual(physicalDocuments, DocumentsLibrary));
+    }
+
+    [Fact]
+    public void Capture_uses_visible_tab_order_after_the_library_tab_is_moved()
+    {
+        IntPtr window = new(10);
+        ExplorerTabObservation[] registered =
+        [
+            new(window, new IntPtr(101), @"C:\Work", true, "Work"),
+            new(window, new IntPtr(102), DocumentsLibrary, false, "Documents")
+        ];
+        IReadOnlyList<ExplorerTabObservation> ordered = ExplorerTabSessionSnapshotBuilder.OrderByTabStrip(
+            registered, ["Documents", "Work"]);
+        ExplorerWindowSession session = ExplorerTabSessionSnapshotBuilder.Build(ordered)[window];
+
+        Assert.Equal([DocumentsLibrary, @"C:\Work"], session.TabPaths);
+        Assert.Equal(1, session.ActiveTabIndex);
+        Assert.Same(registered, ExplorerTabSessionSnapshotBuilder.OrderByTabStrip(registered, ["Work", "Work"]));
+    }
+
     [Fact]
     public void Capture_groups_shell_tabs_by_top_level_window_and_preserves_active_tab()
     {
@@ -247,6 +279,67 @@ public class ExplorerTabSessionTests
                 CancellationToken.None);
             Assert.True(idempotent.Succeeded);
             Assert.Equal(0, idempotent.OpenedTabCount);
+        }
+        finally
+        {
+            if (windowHandle != IntPtr.Zero && !baseline.Contains(windowHandle))
+                PostMessage(windowHandle, 0x0010, IntPtr.Zero, IntPtr.Zero);
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Live_explorer_preserves_documents_library_position_when_enabled(bool libraryFirst)
+    {
+        if (Environment.GetEnvironmentVariable("WINDOWANCHOR_LIVE_EXPLORER_SMOKE") != "1")
+            return;
+
+        using var directory = new TestDirectory();
+        string[] paths = libraryFirst ? [DocumentsLibrary, directory.Path] : [directory.Path, DocumentsLibrary];
+        var tabs = new ExplorerTabSessionService();
+        var inventory = new WindowInventory();
+        HashSet<IntPtr> baseline = inventory.EnumerateWindows().Select(window => window.Hwnd).ToHashSet();
+        IntPtr windowHandle = IntPtr.Zero;
+        try
+        {
+            WorkspaceEntry saved = ExplorerEntry();
+            saved.ExecutablePath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
+            saved.Position.ExecutablePath = saved.ExecutablePath;
+            saved.Position.FolderPath = DocumentsLibrary;
+            saved.LaunchArg = DocumentsLibrary;
+            saved.ExplorerTabPaths = paths.ToList();
+            saved.ExplorerActiveTabIndex = Array.IndexOf(paths, DocumentsLibrary);
+            WorkspaceSnapshot snapshot = Snapshot(saved);
+            var resources = new FileSystemRestoreResourceBoundary();
+            var windows = new WindowService(inventory);
+            RestoreObservation observation = new RestoreObservationBuilder(
+                windows, new MonitorService(), resources, new PackagedAppResolver(), new WebAppService(),
+                settingsService: null, browserSessionConnector: null)
+                .Build(snapshot, new Dictionary<IntPtr, (uint, WindowRecord)>());
+            RestorePlan plan = RestorePlanner.Build(snapshot, observation.Inventory, observation.Topology,
+                RestoreMode.Resume);
+            RestoreAction launch = Assert.Single(plan.Actions, action => action.Kind == RestoreActionKind.OpenResource);
+            Assert.Equal(paths[0], ExplorerFolderAdapter.GetNewWindowLocation(launch), ignoreCase: true);
+            Assert.True(resources.Revalidate(launch).IsAvailable);
+            new SystemRestoreProcessLauncher().Launch(launch);
+            windowHandle = await WaitForExplorerWindowAsync(tabs, paths[0], baseline, TimeSpan.FromSeconds(10));
+            Assert.NotEqual(IntPtr.Zero, windowHandle);
+
+            RestoreExplorerSession desired = Assert.IsType<RestoreExplorerSession>(Assert.Single(plan.Entries).ExplorerSession);
+            ExplorerTabRestoreResult result = await tabs.RestoreAsync(windowHandle, desired, CancellationToken.None);
+            Assert.True(result.Succeeded, JsonSerializer.Serialize(result));
+            Assert.Equal(1, result.OpenedTabCount);
+            ExplorerWindowSession observed = await WaitForExplorerSessionAsync(
+                tabs, windowHandle, desired, TimeSpan.FromSeconds(10));
+            Assert.Equal(paths, observed.TabPaths, StringComparer.OrdinalIgnoreCase);
+            Assert.Equal(desired.ActiveTabIndex, observed.ActiveTabIndex);
+
+            WindowRecord savedWindow = Assert.Single(windows.SnapshotWindows(WindowCandidatePolicy.CaptureCandidate),
+                window => window.ExplorerTabPaths.Contains(directory.Path, StringComparer.OrdinalIgnoreCase));
+            WorkspaceEntry entry = Assert.IsType<WorkspaceEntry>(
+                new ExplorerFolderAdapter().TryCapture(Context(savedWindow, true)));
+            Assert.Equal(paths, entry.ExplorerTabPaths, StringComparer.OrdinalIgnoreCase);
         }
         finally
         {

@@ -95,7 +95,8 @@ public enum RestoreResourceKind
     PackagedApplication,
     TerminalLauncher,
     TerminalDirectories,
-    AppAdapterLauncher
+    AppAdapterLauncher,
+    ExplorerSessionStart
 }
 
 /// <summary>

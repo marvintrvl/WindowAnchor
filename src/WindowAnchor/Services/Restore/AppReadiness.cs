@@ -270,9 +270,12 @@ public sealed class AppReadinessEngine
         ArgumentNullException.ThrowIfNull(assignedWindowHandles);
         ArgumentNullException.ThrowIfNull(tracker);
 
+        string? explorerLocation = entry.Actions.Select(ExplorerFolderAdapter.GetNewWindowLocation)
+            .FirstOrDefault(location => location is not null);
         WindowMatchResolution resolution = WindowMatcher.Resolve(
             entry.SavedIdentity,
-            observation.Windows.Where(window => !assignedWindowHandles.Contains(window.Hwnd)));
+            observation.Windows.Where(window => !assignedWindowHandles.Contains(window.Hwnd) &&
+                (explorerLocation is null || ExplorerTabSessionService.LocationsEqual(window.FolderPath, explorerLocation))));
         tracker.Observe(resolution.SelectedCandidate);
         bool processExists = ProcessExists(entry.SavedIdentity, observation);
         bool responsive = resolution.SelectedCandidate is { } selected &&

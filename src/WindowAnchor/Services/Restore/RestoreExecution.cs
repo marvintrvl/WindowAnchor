@@ -282,7 +282,9 @@ public sealed class FileSystemRestoreResourceBoundary : IRestoreResourceBoundary
         RestoreResourceKind kind,
         string target)
     {
-        RestoreResourceValidation validation = ValidateTarget(target);
+        RestoreResourceValidation validation = kind == RestoreResourceKind.ExplorerSessionStart
+            ? ValidateExplorerLocation(target)
+            : ValidateTarget(target);
         string resolvedTarget = validation.IsAvailable ? target : "";
         if (!validation.IsAvailable &&
             kind == RestoreResourceKind.Executable &&
@@ -336,6 +338,9 @@ public sealed class FileSystemRestoreResourceBoundary : IRestoreResourceBoundary
         // is the executable. Validate both preconditions immediately before launching.
         if (action.Kind == RestoreActionKind.OpenResource && !action.UseShellExecute)
         {
+            if (ExplorerFolderAdapter.GetNewWindowLocation(action) is { } explorerLocation)
+                return ValidateExplorerLocation(explorerLocation);
+
             string argumentTarget = action.Arguments.Trim().Trim('"');
             if (!string.IsNullOrWhiteSpace(argumentTarget))
                 return ValidateTarget(argumentTarget);
@@ -368,6 +373,13 @@ public sealed class FileSystemRestoreResourceBoundary : IRestoreResourceBoundary
                 "The approved file-system target can no longer be validated.");
         }
     }
+
+    private static RestoreResourceValidation ValidateExplorerLocation(string location) =>
+        ExplorerTabSessionService.IsShellLocation(location)
+            ? ExplorerTabSessionService.IsAvailableNamespaceLocation(location)
+                ? Available("The approved Windows Shell location exists.")
+                : Missing("The saved Windows Shell location is unavailable.")
+            : ValidateTarget(location);
 
     private static RestoreResourceValidation Available(string explanation) =>
         new(RestoreResourceAvailability.Available, explanation);

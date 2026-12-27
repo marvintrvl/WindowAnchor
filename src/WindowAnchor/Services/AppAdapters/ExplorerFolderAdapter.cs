@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Linq;
 using WindowAnchor.Models;
 
@@ -6,6 +7,8 @@ namespace WindowAnchor.Services;
 
 internal sealed class ExplorerFolderAdapter : IAppAdapter
 {
+    private const string NewWindowArgumentPrefix = "/new,\"";
+
     public string Name => "explorer";
     public IAppReadinessStrategy? ReadinessStrategy => null;
     public IWindowPlacementVerificationStrategy? PlacementVerificationStrategy => null;
@@ -16,7 +19,7 @@ internal sealed class ExplorerFolderAdapter : IAppAdapter
 
     public bool CanHandle(WorkspaceEntry entry) =>
         entry.ProcessName.Equals("explorer", StringComparison.OrdinalIgnoreCase) &&
-        !string.IsNullOrEmpty(entry.Position.FolderPath);
+        (!string.IsNullOrEmpty(entry.Position.FolderPath) || GetNamespaceSessionStart(entry) is not null);
 
     public WorkspaceEntry? TryCapture(AppAdapterCaptureContext context)
     {
@@ -48,14 +51,48 @@ internal sealed class ExplorerFolderAdapter : IAppAdapter
     public SavedWindowIdentity EnrichIdentity(WorkspaceEntry entry, SavedWindowIdentity identity) =>
         identity with { AppAdapterIdentity = Name };
 
+    internal static string? GetNamespaceSessionStart(WorkspaceEntry entry)
+    {
+        if (!entry.ProcessName.Equals("explorer", StringComparison.OrdinalIgnoreCase))
+            return null;
+
+        if (entry.ExplorerTabPaths.Any(ExplorerTabSessionService.IsShellLocation))
+            return entry.ExplorerTabPaths[0];
+
+        return entry.LaunchArg is { } location && ExplorerTabSessionService.IsShellLocation(location)
+            ? location
+            : null;
+    }
+
     public bool TryPlanLaunch(AppAdapterLaunchContext context, out RestoreLaunchDecision decision)
     {
         decision = null!;
-        // Tab reconciliation can recover the other tabs even if the active folder has moved
-        // or is a virtual Shell location that cannot be checked with Directory.Exists.
+        bool namespaceSession = GetNamespaceSessionStart(context.Entry) is not null;
+        RestoreResourceObservation? location = RestoreLaunchPlanner.GetResource(
+            context.Resources, context.EntryIndex, namespaceSession
+                ? RestoreResourceKind.ExplorerSessionStart
+                : RestoreResourceKind.LaunchTarget);
+        RestoreResourceObservation? executable = RestoreLaunchPlanner.GetResource(
+            context.Resources, context.EntryIndex, RestoreResourceKind.Executable);
+
+        // Start at the first saved tab so reconciliation can append tabs in saved order.
+        if (namespaceSession && !context.HasSelectedMatch &&
+            executable?.Availability == RestoreResourceAvailability.Available &&
+            location?.Availability == RestoreResourceAvailability.Available &&
+            TryGetNewWindowArguments(executable.ResolvedTarget,
+                ExplorerTabSessionService.ToNavigationPath(location.ResolvedTarget)) is { } arguments)
+        {
+            decision = RestoreLaunchPlanner.Launch(context.EntryIndex, RestoreLaunchKind.Resource,
+                RestoreActionKind.OpenResource, executable.ResolvedTarget, arguments, false, location.Availability,
+                "Open a new File Explorer window at the first saved tab.",
+                LogSensitivity.Path, LogSensitivity.CommandLine, [], []);
+            return true;
+        }
+
+        // Tab reconciliation can recover the other tabs if the launch folder has moved.
         if (context.Entry.ExplorerTabPaths.Count < 2 ||
-            RestoreLaunchPlanner.GetResource(context.Resources, context.EntryIndex,
-                RestoreResourceKind.LaunchTarget)?.Availability != RestoreResourceAvailability.Missing)
+            (location?.Availability != RestoreResourceAvailability.Missing &&
+             !(context.HasSelectedMatch && namespaceSession)))
             return false;
 
         if (context.HasSelectedMatch)
@@ -66,8 +103,6 @@ internal sealed class ExplorerFolderAdapter : IAppAdapter
             return true;
         }
 
-        var executable = RestoreLaunchPlanner.GetResource(context.Resources, context.EntryIndex,
-            RestoreResourceKind.Executable);
         if (executable?.Availability != RestoreResourceAvailability.Available)
             return false;
 
@@ -77,4 +112,22 @@ internal sealed class ExplorerFolderAdapter : IAppAdapter
             LogSensitivity.Path, LogSensitivity.CommandLine, [], []);
         return true;
     }
+
+    internal static string? GetNewWindowLocation(RestoreAction action)
+    {
+        if (action.Kind != RestoreActionKind.OpenResource || action.UseShellExecute ||
+            action.Arguments.Length <= NewWindowArgumentPrefix.Length + 1 ||
+            !action.Arguments.StartsWith(NewWindowArgumentPrefix, StringComparison.Ordinal) ||
+            !action.Arguments.EndsWith('"'))
+            return null;
+
+        string location = action.Arguments[NewWindowArgumentPrefix.Length..^1];
+        return TryGetNewWindowArguments(action.Target, location) is not null ? location : null;
+    }
+
+    private static string? TryGetNewWindowArguments(string executable, string location) =>
+        string.Equals(Path.GetFileName(executable), "explorer.exe", StringComparison.OrdinalIgnoreCase) &&
+        !string.IsNullOrWhiteSpace(location) && !location.Contains('"')
+            ? $"{NewWindowArgumentPrefix}{location}\""
+            : null;
 }

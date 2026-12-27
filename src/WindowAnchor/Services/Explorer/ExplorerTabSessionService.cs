@@ -7,6 +7,7 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Windows.Automation;
 using WindowAnchor.Native;
 
 namespace WindowAnchor.Services;
@@ -19,11 +20,12 @@ internal sealed record ExplorerTabObservation(
     IntPtr WindowHandle,
     IntPtr TabHandle,
     string Location,
-    bool IsActive);
+    bool IsActive,
+    string DisplayName = "");
 
 internal interface IExplorerTabSessionCapture
 {
-    IReadOnlyDictionary<IntPtr, ExplorerWindowSession> CaptureOpenWindows();
+    IReadOnlyDictionary<IntPtr, ExplorerWindowSession> CaptureOpenWindows(bool useTabStripOrder = true);
 }
 
 public interface IExplorerTabSessionRestorer
@@ -64,6 +66,19 @@ internal static class ExplorerTabSessionSnapshotBuilder
         }
         return result;
     }
+
+    internal static IReadOnlyList<ExplorerTabObservation> OrderByTabStrip(
+        IReadOnlyList<ExplorerTabObservation> tabs,
+        IReadOnlyList<string> labels)
+    {
+        if (labels.Count != tabs.Count || labels.Distinct(StringComparer.OrdinalIgnoreCase).Count() != tabs.Count)
+            return tabs;
+        var tabsByName = tabs.ToLookup(tab => tab.DisplayName, StringComparer.OrdinalIgnoreCase);
+        if (!labels.All(label => tabsByName[label].Count() == 1) || labels.Any(string.IsNullOrWhiteSpace))
+            return tabs;
+
+        return labels.Select(label => tabsByName[label].Single()).ToArray();
+    }
 }
 
 /// <summary>
@@ -78,13 +93,20 @@ internal sealed class ExplorerTabSessionService : IExplorerTabSessionCapture, IE
     private static readonly TimeSpan TabCreationTimeout = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan NavigationTimeout = TimeSpan.FromSeconds(5);
 
-    public IReadOnlyDictionary<IntPtr, ExplorerWindowSession> CaptureOpenWindows() =>
-        ExplorerTabSessionSnapshotBuilder.Build(CaptureOpenTabs());
+    public IReadOnlyDictionary<IntPtr, ExplorerWindowSession> CaptureOpenWindows(bool useTabStripOrder = true) =>
+        ExplorerTabSessionSnapshotBuilder.Build(CaptureOpenTabs(useTabStripOrder));
 
-    internal IReadOnlyList<ExplorerTabObservation> CaptureOpenTabs() =>
-        StaDispatcher.Invoke(CaptureOpenTabsCore);
+    internal IReadOnlyList<ExplorerTabObservation> CaptureOpenTabs(bool useTabStripOrder = true)
+    {
+        IReadOnlyList<ExplorerTabObservation> tabs = StaDispatcher.Invoke(
+            () => CaptureOpenTabsCore(useTabStripOrder));
+        return useTabStripOrder
+            ? tabs.GroupBy(tab => tab.WindowHandle)
+                .SelectMany(group => ReadTabStripOrder(group.ToArray())).ToArray()
+            : tabs;
+    }
 
-    private static IReadOnlyList<ExplorerTabObservation> CaptureOpenTabsCore()
+    private static IReadOnlyList<ExplorerTabObservation> CaptureOpenTabsCore(bool useTabStripOrder)
     {
         var observations = new List<ExplorerTabObservation>();
         object? shell = null;
@@ -127,7 +149,8 @@ internal sealed class ExplorerTabSessionService : IExplorerTabSessionCapture, IE
                         windowHandle,
                         tabHandle,
                         location,
-                        tabHandle != IntPtr.Zero && tabHandle == activeTab));
+                        tabHandle != IntPtr.Zero && tabHandle == activeTab,
+                        useTabStripOrder ? GetLocationName(browser) : ""));
                 }
                 catch
                 {
@@ -153,6 +176,27 @@ internal sealed class ExplorerTabSessionService : IExplorerTabSessionCapture, IE
         }
 
         return observations;
+    }
+
+    private static IReadOnlyList<ExplorerTabObservation> ReadTabStripOrder(ExplorerTabObservation[] tabs)
+    {
+        if (tabs.Length < 2 || !tabs.Any(tab =>
+                IsShellLocation(tab.Location) || tab.Location.EndsWith(".library-ms", StringComparison.OrdinalIgnoreCase)))
+            return tabs;
+
+        try
+        {
+            // ShellWindows can retain registration order after the user rearranges the tab strip.
+            AutomationElement window = AutomationElement.FromHandle(tabs[0].WindowHandle);
+            string[] labels = window.FindAll(TreeScope.Descendants,
+                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TabItem))
+                .Cast<AutomationElement>().Select(tab => tab.Current.Name).ToArray();
+            return ExplorerTabSessionSnapshotBuilder.OrderByTabStrip(tabs, labels);
+        }
+        catch (Exception ex) when (ex is COMException or InvalidOperationException or ElementNotAvailableException)
+        {
+            return tabs;
+        }
     }
 
     public Task<ExplorerTabRestoreResult> RestoreAsync(
@@ -316,12 +360,13 @@ internal sealed class ExplorerTabSessionService : IExplorerTabSessionCapture, IE
         try
         {
             dynamic dynamicBrowser = browser;
-            dynamicBrowser.Navigate2(location);
-            return WaitFor(
+            dynamicBrowser.Navigate2(ToNavigationPath(location));
+            string observedLocation = WaitFor(
                 () => GetLocation(browser),
                 observed => LocationsEqual(observed, location),
                 NavigationTimeout,
-                cancellationToken).Length > 0;
+                cancellationToken);
+            return LocationsEqual(observedLocation, location);
         }
         catch
         {
@@ -472,35 +517,64 @@ internal sealed class ExplorerTabSessionService : IExplorerTabSessionCapture, IE
         object? document = null;
         object? folder = null;
         object? self = null;
+        string locationUrl = "";
         try
         {
             dynamic dynamicBrowser = browser;
-            string locationUrl = Convert.ToString(dynamicBrowser.LocationURL) ?? "";
-            if (Uri.TryCreate(locationUrl, UriKind.Absolute, out Uri? uri) && uri.IsFile)
-                return uri.LocalPath;
-            if (locationUrl.StartsWith("shell:", StringComparison.OrdinalIgnoreCase))
-                return locationUrl;
+            locationUrl = Convert.ToString(dynamicBrowser.LocationURL) ?? "";
+            if (IsShellLocation(locationUrl))
+                return ToNavigationPath(locationUrl);
+        }
+        catch
+        {
+            // Namespace views can expose a FolderItem before they expose a location URL.
+        }
 
+        try
+        {
+            dynamic dynamicBrowser = browser;
             document = dynamicBrowser.Document;
             dynamic dynamicDocument = document;
             folder = dynamicDocument.Folder;
             dynamic dynamicFolder = folder;
             self = dynamicFolder.Self;
             dynamic dynamicSelf = self;
-            string shellPath = Convert.ToString(dynamicSelf.Path) ?? "";
-            if (shellPath.StartsWith("::", StringComparison.Ordinal))
-                shellPath = $"shell:{shellPath}";
-            return shellPath;
+            string itemPath = Convert.ToString(dynamicSelf.Path) ?? "";
+            return ResolveCapturedLocation(locationUrl, itemPath);
         }
         catch
         {
-            return "";
+            return ResolveCapturedLocation(locationUrl, "");
         }
         finally
         {
             ReleaseComObject(self);
             ReleaseComObject(folder);
             ReleaseComObject(document);
+        }
+    }
+
+    internal static string ResolveCapturedLocation(string locationUrl, string itemPath)
+    {
+        if (IsShellLocation(locationUrl))
+            return ToNavigationPath(locationUrl);
+        if (IsShellLocation(itemPath) || itemPath.EndsWith(".library-ms", StringComparison.OrdinalIgnoreCase))
+            return ToNavigationPath(itemPath);
+        return Uri.TryCreate(locationUrl, UriKind.Absolute, out Uri? uri) && uri.IsFile
+            ? uri.LocalPath
+            : itemPath;
+    }
+
+    private static string GetLocationName(object browser)
+    {
+        try
+        {
+            dynamic dynamicBrowser = browser;
+            return Convert.ToString(dynamicBrowser.LocationName) ?? "";
+        }
+        catch
+        {
+            return "";
         }
     }
 
@@ -540,11 +614,32 @@ internal sealed class ExplorerTabSessionService : IExplorerTabSessionCapture, IE
     }
 
     private static bool CanRestoreLocation(string location) =>
-        location.StartsWith("shell:", StringComparison.OrdinalIgnoreCase) ||
+        IsShellLocation(location) ||
         Directory.Exists(location) ||
         File.Exists(location);
 
-    private static bool LocationsEqual(string? left, string? right) =>
+    internal static bool IsShellLocation(string location) =>
+        location.StartsWith("shell:", StringComparison.OrdinalIgnoreCase) ||
+        location.StartsWith("::{", StringComparison.Ordinal);
+
+    internal static string ToNavigationPath(string location) =>
+        location.StartsWith("::{", StringComparison.Ordinal) ? $"shell:{location}" : location;
+
+    internal static bool IsAvailableNamespaceLocation(string location)
+    {
+        string parsingName = location.StartsWith("shell:", StringComparison.OrdinalIgnoreCase)
+            ? location["shell:".Length..]
+            : location;
+        if (!parsingName.StartsWith("::{", StringComparison.Ordinal))
+            return false;
+
+        int result = NativeMethodsExplorer.SHParseDisplayName(
+            parsingName, IntPtr.Zero, out IntPtr itemIdList, 0, out _);
+        Marshal.FreeCoTaskMem(itemIdList);
+        return result >= 0 && itemIdList != IntPtr.Zero;
+    }
+
+    internal static bool LocationsEqual(string? left, string? right) =>
         NormalizeLocation(left).Equals(NormalizeLocation(right), StringComparison.OrdinalIgnoreCase);
 
     private static string NormalizeLocation(string? location)
@@ -557,6 +652,7 @@ internal sealed class ExplorerTabSessionService : IExplorerTabSessionCapture, IE
         {
             normalized = uri.LocalPath;
         }
+        normalized = ToNavigationPath(normalized);
         string? root = null;
         try { root = Path.GetPathRoot(normalized); }
         catch { }

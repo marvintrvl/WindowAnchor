@@ -110,6 +110,13 @@ internal sealed class RestoreObservationBuilder
                     entry.LogicalLaunchArg));
             }
 
+            if (ExplorerFolderAdapter.GetNamespaceSessionStart(entry) is { } firstTab)
+            {
+                observations.Add(ObserveWithLogicalAlias(
+                    entryIndex, RestoreResourceKind.ExplorerSessionStart, firstTab,
+                    firstTab == entry.LaunchArg ? entry.LogicalLaunchArg : null));
+            }
+
             string executableTarget = entry.IsWebApp
                 ? entry.WebAppLaunchTarget ?? entry.ExecutablePath
                 : entry.ExecutablePath;

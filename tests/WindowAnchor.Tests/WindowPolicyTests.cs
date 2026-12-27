@@ -196,6 +196,23 @@ public class WindowPolicyTests
     }
 
     [Fact]
+    public void Explorer_capture_and_matching_do_not_require_a_caption_or_tab_metadata()
+    {
+        ObservedWindow explorer = Window() with
+        {
+            ClassName = "CabinetWClass",
+            Title = "",
+            ProcessName = "explorer"
+        };
+
+        Assert.True(Includes(explorer, WindowCandidatePolicy.CaptureCandidate));
+        Assert.True(Includes(explorer, WindowCandidatePolicy.RestoreMatchCandidate));
+        Assert.False(Includes(explorer with { ProcessName = "other" }, WindowCandidatePolicy.CaptureCandidate));
+        Assert.False(Includes(explorer with { IsVisible = false }, WindowCandidatePolicy.CaptureCandidate));
+        Assert.False(Includes(explorer with { OwnerHwnd = new IntPtr(70) }, WindowCandidatePolicy.CaptureCandidate));
+    }
+
+    [Fact]
     public void Switch_risk_can_see_owned_and_transient_windows_without_capturing_them()
     {
         var ownedSaveDialog = Window() with

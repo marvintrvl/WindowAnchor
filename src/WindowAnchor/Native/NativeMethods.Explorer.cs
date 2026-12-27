@@ -11,6 +11,14 @@ internal static class NativeMethodsExplorer
     internal const string ExplorerWindowClass = "CabinetWClass";
     internal const string ExplorerTabWindowClass = "ShellTabWindowClass";
 
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    internal static extern int SHParseDisplayName(
+        string name,
+        IntPtr bindContext,
+        out IntPtr itemIdList,
+        uint attributesIn,
+        out uint attributesOut);
+
     [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     internal static extern IntPtr FindWindowEx(
         IntPtr parentHandle,

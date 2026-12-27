@@ -262,11 +262,8 @@ public static class WindowPolicyEvaluator
 
         return policy switch
         {
-            WindowCandidatePolicy.CaptureCandidate =>
-                isCaptureTask && IsLayoutCandidate(window),
-
-            WindowCandidatePolicy.RestoreMatchCandidate =>
-                isCaptureTask && IsLayoutCandidate(window),
+            WindowCandidatePolicy.CaptureCandidate or WindowCandidatePolicy.RestoreMatchCandidate =>
+                isCaptureTask && IsLayoutCandidate(window, allowEmptyTitle: IsFileExplorerWindow(window)),
 
             WindowCandidatePolicy.SwitchCloseCandidate =>
                 !isOwnWindow &&
@@ -350,9 +347,13 @@ public static class WindowPolicyEvaluator
                (!HasExtendedStyle(window, NativeMethodsWindow.WS_EX_NOACTIVATE) || isAppWindow);
     }
 
-    private static bool IsLayoutCandidate(ObservedWindow window)
+    internal static bool IsFileExplorerWindow(ObservedWindow window) =>
+        window.ClassName == NativeMethodsExplorer.ExplorerWindowClass &&
+        ProcessIdentityNormalizer.Normalize(window.ProcessName) == "explorer";
+
+    private static bool IsLayoutCandidate(ObservedWindow window, bool allowEmptyTitle = false)
     {
-        if (string.IsNullOrWhiteSpace(window.Title))
+        if (!allowEmptyTitle && string.IsNullOrWhiteSpace(window.Title))
             return false;
         if (window.Bounds is { } bounds && (bounds.Width < 100 || bounds.Height < 100))
             return false;

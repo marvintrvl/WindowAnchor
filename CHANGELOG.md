@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [1.7.0.4] - 2026-12-27
+
+### Fixed
+- Save Workspace includes eligible File Explorer windows while their captions or tab metadata
+  are still loading (#23, #24).
+- File Explorer capture preserves Windows Shell library locations and uses the visible order for
+  their windows when it can match the tabs uniquely. Newly restored windows containing a library
+  start at the first saved tab and restore the active tab separately (#23).
+
 ## [1.7.0.3] - 2026-12-06
 
 ### Fixed

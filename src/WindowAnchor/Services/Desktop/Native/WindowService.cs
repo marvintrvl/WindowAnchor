@@ -145,7 +145,10 @@ public class WindowService : IWindowInventory, IWindowMutation, IWorkspaceSwitch
         uint processId = observed.ProcessId;
         string exePath = observed.ExecutablePath;
         string processName = observed.ProcessName;
-        string fullTitle = observed.Title;
+        bool isFileExplorer = WindowPolicyEvaluator.IsFileExplorerWindow(observed);
+        string fullTitle = string.IsNullOrWhiteSpace(observed.Title) && isFileExplorer
+            ? "File Explorer"
+            : observed.Title;
         // Store up to 200 chars — enough for any realistic window title while still bounding
         // storage size. The old 40-char limit clipped " - Word" / " - Notepad" suffixes on
         // longer document names, causing Tier-1 pattern matches to fail and Tier-2 jump-list
@@ -184,7 +187,7 @@ public class WindowService : IWindowInventory, IWindowMutation, IWorkspaceSwitch
         string folderPath = "";
         ExplorerWindowSession? explorerSession = null;
         if (explorerSessions != null &&
-            processName.Equals("explorer", StringComparison.OrdinalIgnoreCase) &&
+            isFileExplorer &&
             explorerSessions.TryGetValue(hWnd, out explorerSession) &&
             explorerSession.TabPaths.Count > 0)
         {
@@ -324,7 +327,7 @@ public class WindowService : IWindowInventory, IWindowMutation, IWorkspaceSwitch
         RequirePolicy(policy, WindowCandidatePolicy.RestoreMatchCandidate);
         var result = new Dictionary<IntPtr, (uint Pid, WindowRecord Record)>();
         IReadOnlyDictionary<IntPtr, ExplorerWindowSession> explorerSessions =
-            _explorerTabs.CaptureOpenWindows();
+            _explorerTabs.CaptureOpenWindows(useTabStripOrder: false);
 
         foreach (var observed in _rawInventory.EnumerateWindows())
         {
