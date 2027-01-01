@@ -214,10 +214,11 @@ public class WorkspaceService : IAsyncDisposable
     public List<(MonitorInfo Monitor, List<WindowRecord> Windows)> GetWindowPreviewForDialog()
     {
         var monitors = _monitorInventory.GetCurrentMonitors();
+        string? currentExecutable = Environment.ProcessPath;
         var windows  = _windowInventory.SnapshotWindows(
                 WindowCandidatePolicy.CaptureCandidate,
                 monitors)
-            .Where(w => !w.ProcessName.Equals("WindowAnchor", StringComparison.OrdinalIgnoreCase))
+            .Where(w => !IsSelfWindow(w, currentExecutable))
             .ToList();
 
         // Resolve a friendly display name so the dialog shows "Insilico Terminal" rather than
@@ -229,6 +230,15 @@ public class WorkspaceService : IAsyncDisposable
         return monitors
             .Select(m => (m, windows.Where(w => w.MonitorId == m.MonitorId).ToList()))
             .ToList();
+    }
+
+    private static bool IsSelfWindow(WindowRecord window, string? currentExecutable)
+    {
+        if (!string.IsNullOrWhiteSpace(currentExecutable) &&
+            string.Equals(window.ExecutablePath, currentExecutable, StringComparison.OrdinalIgnoreCase))
+            return true;
+        return window.ProcessName.Equals("WindowAnchor", StringComparison.OrdinalIgnoreCase) ||
+               window.ProcessName.StartsWith("WindowAnchor-", StringComparison.OrdinalIgnoreCase);
     }
 
     // ── Capture ──────────────────────────────────────────────────────────────

@@ -66,6 +66,97 @@ internal sealed class RestoreBrowserAndLaunchPhase
         return true;
     }
 
+    /// <summary>
+    /// When a browser was closed initially, the first browser-session call marks the action Stale
+    /// before the fallback launches the browser. Once that newly launched browser becomes ready,
+    /// wait briefly for its connector pipe to come online and retry the browser-session restore.
+    /// </summary>
+    internal async Task<bool> RetryUnavailableBrowserSessionsAsync(
+        RestoreExecutionContext context,
+        CancellationToken cancellationToken,
+        IProgress<RestoreProgressReport>? progress)
+    {
+        if (_browserConnector is null || context.BrowserSessionSucceeded == true || context.Plan.BrowserSessions.Count == 0)
+            return true;
+
+        IndexedRestoreAction[] staleBrowserActions = context.IndexedActions
+            .Where(item => item.Action.Kind == RestoreActionKind.RestoreBrowserSession &&
+                           context.Results.TryGetValue(item.Index, out RestoreExecutionActionResult? r) &&
+                           r.Status == RestoreExecutionActionStatus.Stale &&
+                           r.StaleReason == RestorePlanStaleReason.BrowserSessionUnavailable)
+            .ToArray();
+        if (staleBrowserActions.Length == 0)
+            return true;
+
+        // Only wait/retry when a fallback launch actually started a browser process.
+        bool launchedBrowserFallback = context.IndexedActions.Any(item =>
+            item.Action.Condition == RestoreActionCondition.BrowserSessionUnavailable &&
+            RestoreExecutionSupport.IsLaunch(item.Action.Kind) &&
+            context.Results.TryGetValue(item.Index, out RestoreExecutionActionResult? r) &&
+            r.Status == RestoreExecutionActionStatus.Succeeded);
+        if (!launchedBrowserFallback)
+            return true;
+
+        string[] browsers = context.Plan.BrowserSessions
+            .Select(session => session.Browser)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+
+        // Fast-exit when the connector doesn't report live availability (e.g., unit-test fakes)
+        // or when no native host is registered for the browser.
+        bool anyAvailable = browsers.Any(browser => _browserConnector.IsConnectorAvailable(browser));
+        if (!anyAvailable && !browsers.Any(browser => _browserConnector.CanWaitForConnector(browser)))
+            return true;
+
+        TimeSpan waitBudget = TimeSpan.FromSeconds(10);
+        TimeSpan pollInterval = TimeSpan.FromMilliseconds(250);
+        var elapsed = System.Diagnostics.Stopwatch.StartNew();
+        if (!anyAvailable)
+        {
+            progress?.Report(new RestoreProgressReport(
+                RestoreProgressStage.RestoringBrowserSession,
+                "Waiting for browser connector",
+                "Waiting for the browser extension to connect after launch."));
+            while (elapsed.Elapsed < waitBudget)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                try
+                {
+                    await Task.Delay(pollInterval, cancellationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    return false;
+                }
+                if (browsers.Any(browser => _browserConnector.IsConnectorAvailable(browser)))
+                {
+                    anyAvailable = true;
+                    break;
+                }
+            }
+        }
+
+        if (!anyAvailable)
+            return true;
+
+        foreach (IndexedRestoreAction item in staleBrowserActions)
+        {
+            if (cancellationToken.IsCancellationRequested)
+                return false;
+            progress?.Report(new RestoreProgressReport(
+                RestoreProgressStage.RestoringBrowserSession,
+                "Restoring saved browser tabs",
+                "Sending saved tabs to the browser connector."));
+            context.BrowserSessionSucceeded = await ExecuteBrowserActionAsync(
+                context,
+                item,
+                cancellationToken).ConfigureAwait(false);
+            if (cancellationToken.IsCancellationRequested)
+                return false;
+        }
+        return true;
+    }
+
     internal void RestoreExistingWindows(RestoreExecutionContext context)
     {
         foreach (IndexedRestoreAction item in context.IndexedActions.Where(item =>

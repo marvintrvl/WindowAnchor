@@ -195,6 +195,27 @@ public sealed class RestoreExecutor
                 wasCancelled: true);
         }
 
+        bool browserRetryComplete;
+        using (context.Timing.Measure(RestoreProgressStage.RestoringBrowserSession))
+        {
+            browserRetryComplete = await _browserAndLaunch.RetryUnavailableBrowserSessionsAsync(
+                context,
+                cancellationToken,
+                progress).ConfigureAwait(false);
+        }
+        if (!browserRetryComplete)
+        {
+            RestoreExecutionSupport.MarkRemaining(
+                context.IndexedActions,
+                context.Results,
+                RestoreExecutionActionStatus.Cancelled,
+                "Cancellation interrupted browser-session restoration.");
+            return RestoreResultAggregator.Complete(
+                context,
+                RestoreExecutionStatus.Cancelled,
+                wasCancelled: true);
+        }
+
         bool placementComplete;
         using (context.Timing.Measure(RestoreProgressStage.VerifyingPlacements))
         {

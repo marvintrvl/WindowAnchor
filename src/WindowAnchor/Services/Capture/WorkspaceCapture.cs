@@ -59,4 +59,8 @@ public interface IBrowserSessionConnector
         string workspaceName,
         List<BrowserSession> sessions,
         CancellationToken cancellationToken = default);
+
+    bool CanWaitForConnector(string browser) => false;
+
+    bool IsConnectorAvailable(string browser) => false;
 }

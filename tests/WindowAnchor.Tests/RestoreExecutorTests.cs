@@ -911,6 +911,54 @@ public class RestoreExecutorTests
     }
 
     [Fact]
+    public async Task Closed_firefox_retries_browser_session_restore_after_launch_and_omits_chromium_flag()
+    {
+        WorkspaceEntry entry = Entry(@"C:\Program Files\Mozilla Firefox\firefox.exe", "Project Idea — Mozilla Firefox");
+        entry.ProcessName = "firefox";
+        entry.WindowClassName = "MozillaWindowClass";
+        WorkspaceSnapshot snapshot = Snapshot(entry);
+        snapshot.BrowserSessions.Add(new BrowserSession
+        {
+            Browser = "firefox",
+            ActiveTitle = "Project Idea",
+            Tabs = [new BrowserTab { Url = "https://example.test/", Title = "Example" }]
+        });
+        RestorePlan plan = Plan(
+            snapshot,
+            browserAvailability: BrowserSessionRestoreAvailability.Available);
+
+        bool connectorReady = false;
+        var browser = new FakeBrowserSessionConnector
+        {
+            CanWaitForConnectorHandler = _ => true,
+            ConnectorAvailable = _ => connectorReady,
+            RestoreResultByCall = call => call >= 2
+        };
+        var inventory = new FakeWindowInventory();
+        var process = new RecordingRestoreProcessLauncher
+        {
+            OnLaunch = _ =>
+            {
+                inventory.Live = Records((40, 4040, entry.ExecutablePath, "Mozilla Firefox"));
+                connectorReady = true;
+            }
+        };
+
+        RestoreExecutionResult result = await Executor(
+            inventory,
+            new RecordingWindowMutation(),
+            process,
+            new FakeRestoreClock(),
+            browser).ExecuteAsync(plan);
+
+        Assert.Equal(2, browser.RestoreCalls);
+        RestoreAction launch = Assert.Single(process.Launches);
+        Assert.Equal("", launch.Arguments);
+        Assert.Equal(RestoreExecutionEntryStatus.Restored, Assert.Single(result.Entries).Status);
+        Assert.Equal(RestoreExecutionStatus.Completed, result.Status);
+    }
+
+    [Fact]
     public async Task Successful_browser_action_skips_approved_fallback()
     {
         WorkspaceEntry entry = Entry(@"C:\Apps\brave.exe", "Browser");

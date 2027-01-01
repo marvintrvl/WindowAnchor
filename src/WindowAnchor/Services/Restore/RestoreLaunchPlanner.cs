@@ -65,7 +65,7 @@ internal static class RestoreLaunchPlanner
                 RestoreActionKind.LaunchApplication,
                 WindowHandle: null,
                 Target: FirstNonEmpty(browserExecutable?.ResolvedTarget, entry.ExecutablePath),
-                Arguments: "--restore-last-session",
+                Arguments: BrowserLaunchArguments(entry.ProcessName),
                 UseShellExecute: false,
                 TargetPlacement: null,
                 "Launch the browser directly only when browser-session restoration is unavailable.",
@@ -215,7 +215,7 @@ internal static class RestoreLaunchPlanner
         if (IsUnavailable(appExecutable, errors))
             return Blocked(errors, warnings, "The application executable is unavailable.");
         AddUnknownAvailabilityWarning(warnings, appExecutable);
-        string arguments = RestorePlannerPolicies.IsBrowserProcess(entry.ProcessName) ? "--restore-last-session" : "";
+        string arguments = RestorePlannerPolicies.IsBrowserProcess(entry.ProcessName) ? BrowserLaunchArguments(entry.ProcessName) : "";
         return Launch(
             entryIndex,
             RestoreLaunchKind.Application,
@@ -356,6 +356,11 @@ internal static class RestoreLaunchPlanner
                 "The launch target was not probed before planning; the executor must validate it before use."));
         }
     }
+    internal static string BrowserLaunchArguments(string processName) =>
+        ProcessIdentityNormalizer.Normalize(processName) == "firefox"
+            ? ""
+            : "--restore-last-session";
+
     internal static RestoreResourceObservation? GetResource(
         IReadOnlyDictionary<(int EntryIndex, RestoreResourceKind Kind), RestoreResourceObservation> resources,
         int entryIndex,

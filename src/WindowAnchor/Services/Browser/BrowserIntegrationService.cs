@@ -59,6 +59,28 @@ public static class BrowserIntegrationService
         ], @"Software\Mozilla\NativeMessagingHosts\", FirefoxAddOnUrl, BrowserConnectorKind.Firefox),
     ];
 
+    public static bool IsNativeHostRegistered(string? browser)
+    {
+        bool isFirefox = ProcessIdentityNormalizer.Normalize(browser) == "firefox";
+        foreach (BrowserDefinition definition in Browsers)
+        {
+            if (isFirefox != (definition.ConnectorKind == BrowserConnectorKind.Firefox))
+                continue;
+            try
+            {
+                using RegistryKey? key = Registry.CurrentUser.OpenSubKey(definition.RegistryRoot + HostName);
+                string? manifestPath = key?.GetValue(null) as string;
+                if (!string.IsNullOrWhiteSpace(manifestPath) && File.Exists(manifestPath))
+                    return true;
+            }
+            catch
+            {
+                // Ignore inaccessible registry hives.
+            }
+        }
+        return false;
+    }
+
     public static IReadOnlyList<string> GetInstalledBrowserNames()
     {
         var result = new List<string>();

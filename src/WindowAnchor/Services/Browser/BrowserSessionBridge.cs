@@ -31,6 +31,12 @@ public sealed class BrowserSessionBridge : IBrowserSessionConnector
     public BrowserSessionBridge(Func<int, BrowserTabRestorePolicy?>? resolveTabConflict = null) =>
         _resolveTabConflict = resolveTabConflict ?? (_ => null);
 
+    public bool CanWaitForConnector(string browser) =>
+        BrowserIntegrationService.IsNativeHostRegistered(browser);
+
+    public bool IsConnectorAvailable(string browser) =>
+        PipeExists(PipeNameForBrowser(browser));
+
     public async Task<BrowserCaptureResult> CaptureAsync(
         string workspaceName,
         IEnumerable<BrowserCaptureTarget> selectedBrowserWindows,

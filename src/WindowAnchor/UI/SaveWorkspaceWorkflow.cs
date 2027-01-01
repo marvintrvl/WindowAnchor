@@ -93,6 +93,21 @@ internal sealed class SaveWorkspaceWorkflow
                 LogField.Workspace("workspaceName", name),
                 LogField.Public("saveFiles", saveFiles),
                 LogField.Public("browserCaptureStatus", capture.BrowserCapture.Status));
+            if (saveFiles &&
+                selectedWindows.Any(window => RestorePlannerPolicies.IsBrowserProcess(window.ProcessName)) &&
+                capture.BrowserCapture.Status is BrowserCaptureStatus.Unavailable or
+                    BrowserCaptureStatus.Failed or
+                    BrowserCaptureStatus.TimedOut)
+            {
+                string warning = $"Workspace “{name}” was saved, but browser tabs could not be captured " +
+                                 $"({capture.BrowserCapture.Status}).\n\n" +
+                                 "Make sure the WindowAnchor browser connector is installed, registered in " +
+                                 "Settings → Browsers & Shortcuts, and connected in your open browser, then save again.";
+                if (owner is not null)
+                    MessageBox.Show(owner, warning, "Browser Tabs Not Captured", MessageBoxButton.OK, MessageBoxImage.Warning);
+                else
+                    MessageBox.Show(warning, "Browser Tabs Not Captured", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
             return new SaveWorkspaceWorkflowResult(
                 SaveWorkspaceWorkflowStatus.Saved,
                 name,

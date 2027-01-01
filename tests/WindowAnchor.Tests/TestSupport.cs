@@ -145,9 +145,18 @@ internal sealed class FakeBrowserSessionConnector : IBrowserSessionConnector
     internal List<string> SelectedTitles { get; private set; } = new();
     internal List<BrowserCaptureTarget> SelectedBrowserWindows { get; private set; } = new();
     internal bool RestoreResult { get; set; } = true;
+    internal Func<int, bool>? RestoreResultByCall { get; set; }
+    internal Func<string, bool>? ConnectorAvailable { get; set; }
+    internal Func<string, bool>? CanWaitForConnectorHandler { get; set; }
     internal Exception? RestoreException { get; set; }
     internal int RestoreCalls { get; private set; }
     internal List<BrowserSession> RestoredSessions { get; private set; } = new();
+
+    public bool CanWaitForConnector(string browser) =>
+        CanWaitForConnectorHandler?.Invoke(browser) ?? false;
+
+    public bool IsConnectorAvailable(string browser) =>
+        ConnectorAvailable?.Invoke(browser) ?? false;
 
     public Task<BrowserCaptureResult> CaptureAsync(
         string workspaceName,
@@ -170,7 +179,7 @@ internal sealed class FakeBrowserSessionConnector : IBrowserSessionConnector
         RestoreCalls++;
         RestoredSessions = sessions;
         if (RestoreException != null) throw RestoreException;
-        return Task.FromResult(RestoreResult);
+        return Task.FromResult(RestoreResultByCall?.Invoke(RestoreCalls) ?? RestoreResult);
     }
 }
 

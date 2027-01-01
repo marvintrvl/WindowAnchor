@@ -6,6 +6,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [1.8.0.1] - 2027-01-01
+
+### Fixed
+- **Closed-browser tab restoration** — When a saved browser (such as Firefox) is closed at the
+  start of a restore and a fallback launches it, WindowAnchor now waits up to 10 seconds for a
+  registered native-messaging connector pipe to come online and retries the saved browser-session
+  restore instead of leaving the action stale with 0 tabs restored.
+- **Firefox fallback launch arguments** — Removed Chromium's `--restore-last-session` flag when
+  launching Firefox.
+- **Versioned executable self-capture** — `SaveWorkspaceDialog` now excludes
+  `Environment.ProcessPath` and `WindowAnchor-*` executables so WindowAnchor's own Settings window
+  is no longer captured in workspaces.
+- **Save-time browser capture warning** — Saving a workspace with **Save open files** enabled and
+  selected browser windows now displays a warning when browser tab capture is `Unavailable`,
+  `Failed`, or `TimedOut`.
+
 ## [1.8.0.0] - 2027-01-01
 
 ### Added
