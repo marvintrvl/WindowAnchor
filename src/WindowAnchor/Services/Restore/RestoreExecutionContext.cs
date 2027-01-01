@@ -68,6 +68,7 @@ internal sealed class RestoreEntryExecutionState
     internal int PlacementRetryCount { get; set; }
     internal string? PlacementVerificationStrategy { get; set; }
     internal int? PlacementTolerancePixels { get; set; }
+    internal bool PlacementAccessDenied { get; set; }
 }
 
 internal static class RestoreExecutionSupport
@@ -223,9 +224,23 @@ internal sealed class RestoreWindowRevalidator
         IntPtr hwnd,
         uint expectedPid)
     {
-        Dictionary<IntPtr, (uint Pid, WindowRecord Record)> current =
-            _windowInventory.GetWindowsWithPids(WindowCandidatePolicy.RestoreMatchCandidate);
-        return Revalidate(entry, hwnd, expectedPid, current);
+        if (!_windowInventory.TryGetWindowWithPid(
+                hwnd,
+                WindowCandidatePolicy.RestoreMatchCandidate,
+                out (uint Pid, WindowRecord Record) observed))
+        {
+            return _windowInventory.IsWindowAlive(hwnd)
+                ? RestorePlanStaleReason.WindowNoLongerEligible
+                : RestorePlanStaleReason.WindowClosed;
+        }
+
+        if (expectedPid != 0 && observed.Pid != expectedPid)
+            return RestorePlanStaleReason.WindowReplaced;
+
+        LiveWindowIdentity live = WindowIdentityExtractor.FromLive(hwnd, observed.Pid, observed.Record);
+        bool remainsEligible = WindowMatcher.FindCandidates(entry.SavedIdentity, [live])
+            .Any(candidate => candidate.IsEligible);
+        return remainsEligible ? null : RestorePlanStaleReason.WindowNoLongerEligible;
     }
 
     internal RestorePlanStaleReason? Revalidate(

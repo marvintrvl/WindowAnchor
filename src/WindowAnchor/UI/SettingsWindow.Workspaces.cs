@@ -300,10 +300,8 @@ public partial class SettingsWindow
         menu.Items.Add(restore);
 
         var restoreAs = new System.Windows.Controls.MenuItem { Header = "Restore As" };
-        AddRestoreModeItem(restoreAs, row.Source, RestoreMode.Repair, "Repair", this);
-        AddRestoreModeItem(restoreAs, row.Source, RestoreMode.MoveExisting, "Move Existing", this);
         AddRestoreModeItem(restoreAs, row.Source, RestoreMode.Resume, "Resume", this);
-        AddRestoreModeItem(restoreAs, row.Source, RestoreMode.LaunchFresh, "Launch Fresh", this);
+        AddRestoreModeItem(restoreAs, row.Source, RestoreMode.MoveExisting, "Move Existing", this);
         AddRestoreModeItem(restoreAs, row.Source, RestoreMode.ExactSwitch, "Exact Switch", this);
         AddRestoreModeItem(restoreAs, row.Source, RestoreMode.PreviewOnly, "Preview Only", this);
         menu.Items.Add(restoreAs);
@@ -455,16 +453,6 @@ public partial class SettingsWindow
 
     private void DoSwitchWorkspace(WorkspaceRow row)
     {
-        var result = System.Windows.MessageBox.Show(
-            $"Switch to \u201c{row.Name}\u201d?\n\n" +
-            "You will review destination matches and monitor adaptation first. " +
-            "Only unrelated windows will then be asked to close; apps with unsaved work " +
-            "can prompt you to save.\n\nThe approved workspace plan runs after those windows close.",
-            "Switch Workspace",
-            System.Windows.MessageBoxButton.OKCancel,
-            System.Windows.MessageBoxImage.Question);
-        if (result != System.Windows.MessageBoxResult.OK) return;
-
         _ = RestorePlanPreviewWorkflow.RunSwitchAsync(_coordinator, row.Source, this);
     }
 
@@ -518,6 +506,15 @@ public partial class SettingsWindow
 
     private void DoDeleteWorkspace(WorkspaceRow row)
     {
+        System.Windows.MessageBoxResult confirm = System.Windows.MessageBox.Show(
+            this,
+            $"Delete workspace \u201c{row.Name}\u201d?\n\nThis cannot be undone.",
+            "Delete Workspace",
+            System.Windows.MessageBoxButton.OKCancel,
+            System.Windows.MessageBoxImage.Warning);
+        if (confirm != System.Windows.MessageBoxResult.OK)
+            return;
+
         _storageService.DeleteWorkspace(row.Source);
         Refresh();
     }

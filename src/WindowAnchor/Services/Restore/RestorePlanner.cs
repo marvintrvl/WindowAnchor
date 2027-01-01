@@ -276,7 +276,7 @@ public static class RestorePlanner
                 continue;
             }
 
-            bool supportsFreshLaunch = SupportsFreshLaunch(entry);
+            bool supportsFreshLaunch = appAdapters.SupportsFreshLaunch(entry);
             bool useFreshLaunch = policy.PreferFreshInstance && supportsFreshLaunch;
             if (policy.PreferFreshInstance && !supportsFreshLaunch &&
                 preexistingCandidates.Length > 0)
@@ -406,9 +406,16 @@ public static class RestorePlanner
                     "Wait for the launched application to create an eligible window."));
             }
 
+            bool alreadyOnTargetDesktop = selectedMatch is not null &&
+                Guid.TryParse(entry.Position?.VirtualDesktopId, out Guid savedDesktopGuid) &&
+                savedDesktopGuid != Guid.Empty &&
+                liveWindows.FirstOrDefault(window => window.Hwnd == selectedMatch.Hwnd) is { } matchedLive &&
+                Guid.TryParse(matchedLive.VirtualDesktopId, out Guid liveDesktopGuid) &&
+                liveDesktopGuid == savedDesktopGuid;
             if (liveInventory.VirtualDesktopAssociationEnabled &&
                 Guid.TryParse(entry.Position?.VirtualDesktopId, out Guid virtualDesktopId) &&
                 virtualDesktopId != Guid.Empty &&
+                !alreadyOnTargetDesktop &&
                 (selectedMatch is not null || launch.Requirement.IsRequired ||
                  launch.AwaitingBrowserSession || launch.AwaitingRunningApplication))
             {
@@ -631,11 +638,6 @@ public static class RestorePlanner
         IReadOnlySet<string> selectedMonitorIds) =>
         mode != RestoreModeKind.Selective ||
         selectedMonitorIds.Contains(FirstNonEmpty(entry.MonitorId, entry.Position?.MonitorId));
-
-    private static bool SupportsFreshLaunch(WorkspaceEntry entry) =>
-        (entry.IsDedicatedBrowserWindow && !string.IsNullOrWhiteSpace(entry.BrowserUrl)) ||
-        (entry.ProcessName.Equals("windowsterminal", StringComparison.OrdinalIgnoreCase) &&
-         entry.TerminalTabs.Count > 0);
 
     private static bool PlacementNeedsRepair(
         RestorePlanCandidate current,

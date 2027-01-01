@@ -291,6 +291,83 @@ public class WindowIdentityTests
         Assert.All(identities, identity => Assert.NotEmpty(identity.ExecutablePath));
     }
 
+    [Fact]
+    public void Explorer_matching_distinguishes_same_leaf_folder_names_by_exact_folder_path()
+    {
+        var saved = WindowIdentityExtractor.FromSaved(new WorkspaceEntry
+        {
+            ExecutablePath = @"C:\Windows\explorer.exe",
+            ProcessName = "explorer",
+            WindowClassName = "CabinetWClass",
+            LaunchArg = @"C:\Work\src",
+            Position = new WindowRecord { TitleSnippet = "src - File Explorer", FolderPath = @"C:\Work\src" }
+        });
+        var correct = WindowIdentityExtractor.FromLive(new IntPtr(0x100), 10, new WindowRecord
+        {
+            ExecutablePath = @"C:\Windows\explorer.exe",
+            ProcessName = "explorer",
+            ClassName = "CabinetWClass",
+            TitleSnippet = "src - File Explorer",
+            FolderPath = @"C:\Work\src"
+        });
+        var wrong = WindowIdentityExtractor.FromLive(new IntPtr(0x200), 10, new WindowRecord
+        {
+            ExecutablePath = @"C:\Windows\explorer.exe",
+            ProcessName = "explorer",
+            ClassName = "CabinetWClass",
+            TitleSnippet = "src - File Explorer",
+            FolderPath = @"C:\Personal\src"
+        });
+
+        WindowMatchResolution resolution = WindowMatcher.Resolve(saved, [wrong, correct]);
+
+        Assert.Equal(WindowMatchConfidence.Exact, resolution.Confidence);
+        Assert.Equal(new IntPtr(0x100), resolution.SelectedCandidate?.Hwnd);
+        Assert.Equal(9500, resolution.SelectedCandidate?.Score);
+        Assert.False(resolution.IsAmbiguous);
+    }
+
+    [Fact]
+    public void Explorer_matching_normalizes_shell_library_locations_and_keeps_exact_duplicates_ambiguous()
+    {
+        var saved = WindowIdentityExtractor.FromSaved(new WorkspaceEntry
+        {
+            ExecutablePath = @"C:\Windows\explorer.exe",
+            ProcessName = "explorer",
+            WindowClassName = "CabinetWClass",
+            LaunchArg = @"::{031E4825-7B94-4DC3-B131-E946B44C8DD5}\Documents.library-ms",
+            Position = new WindowRecord
+            {
+                TitleSnippet = "Documents - File Explorer",
+                FolderPath = @"::{031E4825-7B94-4DC3-B131-E946B44C8DD5}\Documents.library-ms"
+            }
+        });
+        var first = WindowIdentityExtractor.FromLive(new IntPtr(0x300), 10, new WindowRecord
+        {
+            ExecutablePath = @"C:\Windows\explorer.exe",
+            ProcessName = "explorer",
+            ClassName = "CabinetWClass",
+            TitleSnippet = "Documents - File Explorer",
+            FolderPath = @"shell:::{031E4825-7B94-4DC3-B131-E946B44C8DD5}\Documents.library-ms"
+        });
+        var second = WindowIdentityExtractor.FromLive(new IntPtr(0x301), 10, new WindowRecord
+        {
+            ExecutablePath = @"C:\Windows\explorer.exe",
+            ProcessName = "explorer",
+            ClassName = "CabinetWClass",
+            TitleSnippet = "Documents - File Explorer",
+            FolderPath = @"shell:::{031E4825-7B94-4DC3-B131-E946B44C8DD5}\Documents.library-ms"
+        });
+
+        WindowMatchResolution single = WindowMatcher.Resolve(saved, [first]);
+        Assert.Equal(WindowMatchConfidence.Exact, single.Confidence);
+        Assert.Equal(new IntPtr(0x300), single.SelectedCandidate?.Hwnd);
+
+        WindowMatchResolution duplicate = WindowMatcher.Resolve(saved, [first, second]);
+        Assert.True(duplicate.IsAmbiguous);
+        Assert.Null(duplicate.SelectedCandidate);
+    }
+
     private static WorkspaceEntry Entry(string exe, string title, string className) => new()
     {
         ExecutablePath = exe,

@@ -1,5 +1,6 @@
 using System;
 using System.Windows;
+using Wpf.Ui.Appearance;
 using Wpf.Ui.Controls;
 
 namespace WindowAnchor.UI;
@@ -21,7 +22,6 @@ public partial class HelpReferenceWindow : FluentWindow
         GuideSubtitleText.Text =
             "WindowAnchor runs in the notification area. Start here, then reopen this guide " +
             "from the tray or Settings whenever you need it.";
-        FirstRunBadge.Visibility = Visibility.Visible;
         CloseButton.Content = "Dismiss";
     }
 

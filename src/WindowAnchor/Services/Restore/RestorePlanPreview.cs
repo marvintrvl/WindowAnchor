@@ -71,6 +71,7 @@ public sealed record RestorePlanPreviewEntry(
     IReadOnlyList<RestorePlanPreviewCandidate> Candidates)
 {
     public string PolicyLabel { get; init; } = "Workspace mode default";
+    public string TechnicalTargetLabel { get; init; } = "";
 }
 
 /// <summary>
@@ -94,10 +95,10 @@ public sealed record RestorePlanPreview
 /// <summary>Creates presentation-only projections from immutable restore plans.</summary>
 public static class RestorePlanPreviewBuilder
 {
-    public static RestorePlanPreview Build(RestorePlan plan)
+    public static RestorePlanPreview Build(RestorePlan plan, IReadOnlyDictionary<string, string>? monitorDisplayNames = null)
     {
         ArgumentNullException.ThrowIfNull(plan);
-        RestorePlanPreviewEntry[] entries = plan.Entries.Select(BuildEntry).ToArray();
+        RestorePlanPreviewEntry[] entries = plan.Entries.Select(entry => BuildEntry(entry, monitorDisplayNames)).ToArray();
         RestorePlanPreviewAction[] globals = plan.Actions
             .Where(action => action.EntryIndex is null)
             .Select(ToPreviewAction)
@@ -121,7 +122,7 @@ public static class RestorePlanPreviewBuilder
         };
     }
 
-    private static RestorePlanPreviewEntry BuildEntry(RestorePlanEntry entry)
+    private static RestorePlanPreviewEntry BuildEntry(RestorePlanEntry entry, IReadOnlyDictionary<string, string>? monitorDisplayNames)
     {
         RestorePreviewOutcomeKind outcome = Classify(entry);
         RestorePlanPreviewAction[] actions = entry.Actions.Select(ToPreviewAction).ToArray();
@@ -150,8 +151,16 @@ public static class RestorePlanPreviewBuilder
             entry.SavedIdentity.ProcessName,
             $"Workspace entry {entry.EntryIndex + 1}");
         string target = $"Monitor {entry.TargetPlacement.TargetMonitorIndex + 1}";
-        if (!string.IsNullOrWhiteSpace(entry.TargetPlacement.TargetMonitorId))
-            target += $" · {entry.TargetPlacement.TargetMonitorId}";
+        if (monitorDisplayNames is not null &&
+            !string.IsNullOrWhiteSpace(entry.TargetPlacement.TargetMonitorId) &&
+            monitorDisplayNames.TryGetValue(entry.TargetPlacement.TargetMonitorId, out string? friendlyMonitor) &&
+            !string.IsNullOrWhiteSpace(friendlyMonitor))
+        {
+            target += $" ({friendlyMonitor})";
+        }
+        string technicalTarget = string.IsNullOrWhiteSpace(entry.TargetPlacement.TargetMonitorId)
+            ? target
+            : $"{target} · {entry.TargetPlacement.TargetMonitorId}";
         if (entry.TargetPlacement.MonitorMapping != RestoreMonitorMappingKind.ExactStableId)
             target += $" · {MappingLabel(entry.TargetPlacement.MonitorMapping)}";
         if (entry.TargetPlacement.Strategy != RestorePlacementStrategy.ExactPixels)
@@ -200,7 +209,8 @@ public static class RestorePlanPreviewBuilder
             entry.BlockingErrors.Select(issue => issue.Explanation).ToArray(),
             candidates)
         {
-            PolicyLabel = RestorePolicyResolver.Label(entry.RestorePolicy)
+            PolicyLabel = RestorePolicyResolver.Label(entry.RestorePolicy),
+            TechnicalTargetLabel = technicalTarget
         };
     }
 
@@ -247,6 +257,8 @@ public static class RestorePlanPreviewBuilder
                 (RestorePreviewActionKind.Browser, "Restore browser session", false),
             RestoreActionKind.RestoreExplorerTabs =>
                 (RestorePreviewActionKind.Launch, "Restore File Explorer tabs", false),
+            RestoreActionKind.MoveWindowToVirtualDesktop =>
+                (RestorePreviewActionKind.Move, "Move to saved virtual desktop", false),
             RestoreActionKind.AwaitWindowAppearance =>
                 (RestorePreviewActionKind.Wait, "Wait for window and position it", false),
             RestoreActionKind.MinimizeOtherWindows =>

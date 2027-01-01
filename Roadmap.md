@@ -34,8 +34,8 @@ Local workspace import/export (WA-033) is complete: versioned exact or portable/
 offer explicit metadata choices, staged conflict previews, v1 transfer migration, and atomic local
 copy import—without accounts, cloud sync, or automatic cross-device merge.
 
-The only open public GitHub ticket, [#12](https://github.com/marvintrvl/WindowAnchor/issues/12), has
-an implemented update-safe Squirrel path resolver and remains open only for reporter verification.
+Public GitHub issues #12, #16, #19, #21, and #22 are closed; open issues #23 and #24 have v1.7.0.4
+fixes awaiting reporter confirmation, and #25 proposes automatic Explorer session recovery.
 Firefox AMO publication and a signed-add-on smoke are external distribution gates, not unfinished
 desktop restore architecture.
 

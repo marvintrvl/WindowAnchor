@@ -77,6 +77,7 @@ public sealed record LiveWindowIdentity
     public string Title { get; init; } = "";
     public bool IsWebApp { get; init; }
     public bool IsDedicatedBrowserWindow { get; init; }
+    public string VirtualDesktopId { get; init; } = "";
 }
 
 /// <summary>Machine-readable reason contributing to, or rejecting, a match candidate.</summary>

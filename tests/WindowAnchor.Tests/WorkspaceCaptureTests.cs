@@ -1,12 +1,139 @@
-using System.Security.Cryptography;
-using System.Text;
 using WindowAnchor.Models;
 using WindowAnchor.Services;
 
 namespace WindowAnchor.Tests;
 
-public class Phase6EquivalenceTests
+public class WorkspaceCaptureTests
 {
+    [Fact]
+    public async Task Capture_builder_preserves_disabled_browser_capture_contract()
+    {
+        var builder = new WorkspaceCaptureBuilder(browserSessionConnector: null);
+        WorkspaceSnapshot snapshot = Snapshot("capture");
+
+        WorkspaceCaptureResult result = await builder.CaptureAsync(
+            new WorkspaceCaptureRequest(
+                snapshot.Name,
+                SaveFiles: false,
+                MonitorIds: null,
+                Progress: null,
+                SelectedWindows: null,
+                CaptureBrowserSessions: false,
+                SearchCommonFolders: false,
+                CommonFolderSearchBudget: null,
+                CancellationToken: CancellationToken.None,
+                BuildFullJumpListCache: false),
+            _ => snapshot);
+
+        Assert.Equal(BrowserCaptureStatus.Skipped, result.BrowserCapture.Status);
+        Assert.Empty(result.Snapshot.BrowserSessions);
+    }
+
+    [Fact]
+    public async Task Capture_builder_bounds_optional_browser_enrichment()
+    {
+        var connector = new NeverCompletingBrowserConnector();
+        var builder = new WorkspaceCaptureBuilder(connector);
+        WorkspaceSnapshot snapshot = Snapshot("capture");
+        snapshot.Entries.Add(new WorkspaceEntry
+        {
+            ProcessName = "chrome",
+            Position = new WindowRecord { TitleSnippet = "Research" }
+        });
+
+        WorkspaceCaptureResult result = await builder.CaptureAsync(
+            new WorkspaceCaptureRequest(
+                snapshot.Name,
+                SaveFiles: false,
+                MonitorIds: null,
+                Progress: null,
+                SelectedWindows: null,
+                CaptureBrowserSessions: true,
+                SearchCommonFolders: false,
+                CommonFolderSearchBudget: null,
+                CancellationToken: CancellationToken.None,
+                BuildFullJumpListCache: false,
+                BrowserCaptureBudget: TimeSpan.FromMilliseconds(1)),
+            _ => snapshot);
+
+        Assert.Equal(BrowserCaptureStatus.TimedOut, result.BrowserCapture.Status);
+        Assert.Empty(result.Snapshot.BrowserSessions);
+        Assert.Equal(1, connector.CaptureCalls);
+    }
+
+    [Fact]
+    public async Task Capture_builder_assigns_stable_browser_session_and_unique_desktop_linkage()
+    {
+        var connector = new FakeBrowserSessionConnector
+        {
+            CaptureResult = BrowserCaptureResult.Captured(
+            [
+                new BrowserSession
+                {
+                    ProfileKey = "opaque-profile-key",
+                    BrowserWindowId = "42",
+                    Browser = "chrome",
+                    ActiveTitle = "Research",
+                    Left = 10,
+                    Top = 20,
+                    Width = 1200,
+                    Height = 800
+                }
+            ])
+        };
+        var builder = new WorkspaceCaptureBuilder(connector);
+        WorkspaceSnapshot snapshot = Snapshot("capture");
+        var entry = new WorkspaceEntry
+        {
+            ProcessName = "chrome",
+            MonitorId = "monitor-a",
+            Position = new WindowRecord
+            {
+                TitleSnippet = "Research",
+                NormalLeft = 10,
+                NormalTop = 20,
+                NormalRight = 1210,
+                NormalBottom = 820
+            }
+        };
+        snapshot.Entries.Add(entry);
+
+        WorkspaceCaptureResult result = await builder.CaptureAsync(
+            new WorkspaceCaptureRequest(
+                snapshot.Name, false, null, null, null, true, false, null,
+                CancellationToken.None, false),
+            _ => snapshot);
+
+        BrowserSession session = Assert.Single(result.Snapshot.BrowserSessions);
+        Assert.True(Guid.TryParse(session.BrowserSessionId, out _));
+        Assert.Equal("opaque-profile-key", session.ProfileKey);
+        Assert.Equal(entry.EntryId, session.LinkedEntryId);
+        Assert.Equal("monitor-a", session.MonitorId);
+    }
+
+    [Fact]
+    public async Task Capture_builder_routes_firefox_windows_to_the_firefox_connector_family()
+    {
+        var connector = new FakeBrowserSessionConnector();
+        var builder = new WorkspaceCaptureBuilder(connector);
+        WorkspaceSnapshot snapshot = Snapshot("capture");
+        snapshot.Entries.Add(new WorkspaceEntry
+        {
+            ProcessName = "firefox.exe",
+            Position = new WindowRecord { TitleSnippet = "Mozilla documentation" }
+        });
+
+        await builder.CaptureAsync(
+            new WorkspaceCaptureRequest(
+                snapshot.Name, false, null, null, null, true, false, null,
+                CancellationToken.None, false),
+            _ => snapshot);
+
+        BrowserCaptureTarget target = Assert.Single(connector.SelectedBrowserWindows);
+        Assert.Equal("firefox", target.Browser);
+        Assert.Equal("Mozilla documentation", target.Title);
+    }
+
     [Fact]
     public async Task All_window_capture_matches_golden_shape_and_progress_order()
     {
@@ -218,65 +345,12 @@ public class Phase6EquivalenceTests
         Assert.False(budget.CanSearch);
     }
 
-    [Fact]
-    public void Restore_plan_matches_whole_object_golden_fingerprint()
+    private static WorkspaceSnapshot Snapshot(string id) => new()
     {
-        MonitorInfo primary = Monitor("primary", 0, true);
-        WindowRecord position = Record(@"C:\Apps\editor.exe", "Quarterly notes", primary);
-        var entry = new WorkspaceEntry
-        {
-            EntryId = "entry-golden-1",
-            ExecutablePath = position.ExecutablePath,
-            ProcessName = position.ProcessName,
-            WindowClassName = position.ClassName,
-            MonitorId = position.MonitorId,
-            MonitorIndex = position.MonitorIndex,
-            MonitorName = position.MonitorName,
-            Position = position
-        };
-        var snapshot = new WorkspaceSnapshot
-        {
-            WorkspaceId = "workspace-golden-1",
-            Name = "Golden restore",
-            SavedAt = new DateTime(2026, 9, 6, 12, 0, 0, DateTimeKind.Utc),
-            MonitorFingerprint = "golden",
-            Monitors = [primary],
-            Entries = [entry]
-        };
-        LiveWindowIdentity live = WindowIdentityExtractor.FromLive(
-            new IntPtr(71),
-            7100,
-            Record(@"C:\Apps\editor.exe", "Quarterly notes", primary));
-
-        RestorePlan plan = RestorePlanner.Build(
-            snapshot,
-            new RestoreLiveInventory { Windows = [live] },
-            new RestoreMonitorTopology
-            {
-                IsExactMatch = true,
-                Monitors =
-                [
-                    new RestoreMonitor(
-                        primary.MonitorId,
-                        primary.Index,
-                        primary.BoundsLeft,
-                        primary.BoundsTop,
-                        primary.BoundsRight,
-                        primary.BoundsBottom,
-                        primary.Dpi,
-                        primary.IsPrimary,
-                        primary.WorkAreaLeft,
-                        primary.WorkAreaTop,
-                        primary.WorkAreaRight,
-                        primary.WorkAreaBottom)
-                ]
-            },
-            RestoreMode.AlignAndMinimize);
-
-        Assert.Equal(
-            "C7326F9C532FEA556CB745A3549E6E0CAB97AC96AD8BA9B3F545A434F9378B8C",
-            Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(plan.ToRedactedJson()))));
-    }
+        WorkspaceId = id,
+        Name = id,
+        SavedAt = DateTime.UtcNow
+    };
 
     private static WorkspaceService CreateService(
         TestDirectory directory,
@@ -363,6 +437,26 @@ public class Phase6EquivalenceTests
                 $"{session.Left},{session.Top},{session.Width},{session.Height}:" +
                 $"{session.State}:{string.Join(',', session.Tabs.Select(tab => tab.Url))}")));
         return string.Join('\n', lines);
+    }
+
+    private sealed class NeverCompletingBrowserConnector : IBrowserSessionConnector
+    {
+        internal int CaptureCalls { get; private set; }
+
+        public Task<BrowserCaptureResult> CaptureAsync(
+            string workspaceName,
+            IEnumerable<BrowserCaptureTarget> selectedBrowserWindows,
+            CancellationToken cancellationToken = default)
+        {
+            CaptureCalls++;
+            return new TaskCompletionSource<BrowserCaptureResult>(
+                TaskCreationOptions.RunContinuationsAsynchronously).Task;
+        }
+
+        public Task<bool> RestoreAsync(
+            string workspaceName,
+            List<BrowserSession> sessions,
+            CancellationToken cancellationToken = default) => Task.FromResult(true);
     }
 
     private sealed class OrderedBrowserConnector(List<string> trace) : IBrowserSessionConnector

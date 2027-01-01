@@ -312,6 +312,142 @@ public class RestorePlanPreviewTests
         "Fallback browser launch.",
         Condition: RestoreActionCondition.BrowserSessionUnavailable);
 
+    [Fact]
+    public void Disabling_firefox_entry_suppresses_firefox_session_without_affecting_chrome()
+    {
+        var firefoxEntry = new WorkspaceEntry
+        {
+            ExecutablePath = @"C:\Program Files\Mozilla Firefox\firefox.exe",
+            ProcessName = "firefox",
+            WindowClassName = "MozillaWindowClass",
+            MonitorId = "primary",
+            Position = new WindowRecord { TitleSnippet = "Mozilla Firefox", NormalRight = 1200, NormalBottom = 800 }
+        };
+        var chromeEntry = new WorkspaceEntry
+        {
+            ExecutablePath = @"C:\Program Files\Google\Chrome\Application\chrome.exe",
+            ProcessName = "chrome",
+            WindowClassName = "Chrome_WidgetWin_1",
+            MonitorId = "primary",
+            Position = new WindowRecord { TitleSnippet = "Google Chrome", NormalRight = 1200, NormalBottom = 800 }
+        };
+        var snapshot = new WorkspaceSnapshot
+        {
+            WorkspaceId = "mixed-browsers",
+            Name = "Mixed",
+            Monitors = [new MonitorInfo { MonitorId = "primary", Index = 0, BoundsRight = 1920, BoundsBottom = 1080, WorkAreaRight = 1920, WorkAreaBottom = 1040, Dpi = 96, IsPrimary = true }],
+            Entries = [firefoxEntry, chromeEntry],
+            BrowserSessions =
+            [
+                new BrowserSession { Browser = "firefox", ActiveTitle = "Mozilla Firefox" },
+                new BrowserSession { Browser = "chrome", ActiveTitle = "Google Chrome" }
+            ]
+        };
+        var topology = new RestoreMonitorTopology
+        {
+            IsExactMatch = true,
+            Monitors = [new RestoreMonitor("primary", 0, 0, 0, 1920, 1080, 96, true, 0, 0, 1920, 1040)]
+        };
+
+        RestorePlan preview = RestorePlanner.Build(
+            snapshot,
+            new RestoreLiveInventory { BrowserSessionRestore = BrowserSessionRestoreAvailability.Available },
+            topology,
+            RestoreMode.Resume);
+        Assert.Equal("firefox", preview.Entries[0].SavedIdentity.BrowserFamily);
+        Assert.Equal("chrome", preview.Entries[1].SavedIdentity.BrowserFamily);
+
+        RestorePlan onlyChromeApproved = RestorePlanner.DeriveApprovedPlan(preview, [0]);
+        Assert.Single(onlyChromeApproved.BrowserSessions);
+        Assert.Equal("chrome", onlyChromeApproved.BrowserSessions[0].Browser);
+        Assert.Contains(
+            onlyChromeApproved.Actions,
+            action => action.Kind == RestoreActionKind.RestoreBrowserSession);
+
+        RestorePlan neitherBrowserApproved = RestorePlanner.DeriveApprovedPlan(preview, [0, 1]);
+        Assert.Empty(neitherBrowserApproved.BrowserSessions);
+        Assert.DoesNotContain(
+            neitherBrowserApproved.Actions,
+            action => action.Kind == RestoreActionKind.RestoreBrowserSession);
+    }
+
+    [Fact]
+    public void Disabling_sole_firefox_entry_removes_global_browser_session_action()
+    {
+        var firefoxEntry = new WorkspaceEntry
+        {
+            ExecutablePath = @"C:\Program Files\Mozilla Firefox\firefox.exe",
+            ProcessName = "firefox",
+            WindowClassName = "MozillaWindowClass",
+            MonitorId = "primary",
+            Position = new WindowRecord { TitleSnippet = "Mozilla Firefox", NormalRight = 1200, NormalBottom = 800 }
+        };
+        var snapshot = new WorkspaceSnapshot
+        {
+            WorkspaceId = "only-firefox",
+            Name = "Firefox",
+            Monitors = [new MonitorInfo { MonitorId = "primary", Index = 0, BoundsRight = 1920, BoundsBottom = 1080, WorkAreaRight = 1920, WorkAreaBottom = 1040, Dpi = 96, IsPrimary = true }],
+            Entries = [firefoxEntry],
+            BrowserSessions =
+            [
+                new BrowserSession { Browser = "firefox", ActiveTitle = "Mozilla Firefox" }
+            ]
+        };
+        var topology = new RestoreMonitorTopology
+        {
+            IsExactMatch = true,
+            Monitors = [new RestoreMonitor("primary", 0, 0, 0, 1920, 1080, 96, true, 0, 0, 1920, 1040)]
+        };
+
+        RestorePlan preview = RestorePlanner.Build(
+            snapshot,
+            new RestoreLiveInventory { BrowserSessionRestore = BrowserSessionRestoreAvailability.Available },
+            topology,
+            RestoreMode.Resume);
+        RestorePlan approved = RestorePlanner.DeriveApprovedPlan(preview, [0]);
+
+        Assert.Empty(approved.BrowserSessions);
+        Assert.DoesNotContain(
+            approved.Actions,
+            action => action.Kind == RestoreActionKind.RestoreBrowserSession);
+    }
+
+    [Fact]
+    public void Preview_uses_friendly_monitor_names_and_readable_virtual_desktop_label()
+    {
+        RestoreAction moveDesktop = new(
+            0,
+            RestoreActionKind.MoveWindowToVirtualDesktop,
+            10,
+            "",
+            "",
+            false,
+            Placement(),
+            "Move window to saved virtual desktop.");
+        RestorePlanEntry entry = Entry(
+            0,
+            RestorePlanEntryOutcome.Matched,
+            Placement() with { TargetMonitorId = "GSM5B55:0001:0" },
+            Candidate(10, WindowMatchConfidence.Exact),
+            actions: [moveDesktop]);
+        var plan = new RestorePlan
+        {
+            WorkspaceName = "Desktops",
+            Entries = [entry],
+            Actions = [moveDesktop]
+        };
+
+        RestorePlanPreview preview = RestorePlanPreviewBuilder.Build(
+            plan,
+            new Dictionary<string, string> { ["GSM5B55:0001:0"] = "LG UltraWide" });
+        RestorePlanPreviewEntry previewEntry = Assert.Single(preview.Entries);
+
+        Assert.Equal("Monitor 1 (LG UltraWide)", previewEntry.TargetLabel);
+        Assert.DoesNotContain("GSM5B55", previewEntry.TargetLabel);
+        Assert.Contains("GSM5B55:0001:0", previewEntry.TechnicalTargetLabel);
+        Assert.Equal("Move to saved virtual desktop", Assert.Single(previewEntry.Actions).Label);
+    }
+
     private static RestorePlanEntry Entry(
         int index,
         RestorePlanEntryOutcome outcome,

@@ -1,3 +1,4 @@
+using System.IO.Pipes;
 using System.Text;
 using System.Text.Json;
 using WindowAnchor.Services;
@@ -37,6 +38,25 @@ public class NativeMessagingFramingTests
 
         Assert.False(NativeMessagingFraming.TryWriteMessage(stream, payload));
         Assert.Equal(0, stream.Length);
+    }
+
+    [Fact]
+    public async Task Pipe_server_loop_backs_off_on_conflict_and_exits_on_cancellation()
+    {
+        string pipeName = "WindowAnchor.PipeBackoffTest." + Guid.NewGuid().ToString("N");
+        using var occupied = new NamedPipeServerStream(
+            pipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
+        using var output = new MemoryStream();
+        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(180));
+
+        await NativeMessagingHost.PipeServerLoop(
+            output,
+            pipeName,
+            cts.Token,
+            initialRetryDelay: TimeSpan.FromMilliseconds(40),
+            maxRetryDelay: TimeSpan.FromMilliseconds(160));
+
+        Assert.True(cts.IsCancellationRequested);
     }
 
     [Fact]

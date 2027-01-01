@@ -1,3 +1,4 @@
+using WindowAnchor.Models;
 using WindowAnchor.Services;
 
 namespace WindowAnchor.Tests;
@@ -62,6 +63,24 @@ public class VersionedExecutableResolverTests
             exact);
 
         Assert.Equal(exact, observation.ResolvedTarget);
+    }
+
+    [Fact]
+    public void IsApplicationRunning_recognizes_squirrel_version_siblings()
+    {
+        using var directory = new TestDirectory();
+        string root = Path.Combine(directory.Path, "Discord");
+        Directory.CreateDirectory(root);
+        File.WriteAllText(Path.Combine(root, "Update.exe"), "updater");
+        string oldExe = CreateExecutable(root, "app-1.0.9267", "Discord.exe");
+        string newExe = CreateExecutable(root, "app-1.0.9271", "Discord.exe");
+
+        var entry = new WorkspaceEntry { ExecutablePath = oldExe, ProcessName = "Discord" };
+        var running = new[] { new RunningApplicationIdentity(oldExe, "Discord") };
+        Assert.True(RestorePlannerPolicies.IsApplicationRunning(entry, running, newExe));
+
+        var runningOldEntryNew = new WorkspaceEntry { ExecutablePath = newExe, ProcessName = "Discord" };
+        Assert.True(RestorePlannerPolicies.IsApplicationRunning(runningOldEntryNew, running));
     }
 
     private static string CreateExecutable(string root, string versionDirectory, string name)

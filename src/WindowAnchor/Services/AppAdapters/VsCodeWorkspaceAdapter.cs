@@ -117,6 +117,12 @@ internal sealed class VsCodeWorkspaceAdapter : IAppAdapter
             LogSensitivity.CommandLine,
             warnings,
             errors);
+        decision = decision with
+        {
+            Actions = decision.Actions
+                .Select(action => action with { ResourcePath = workspaceTarget })
+                .ToArray()
+        };
         return true;
     }
 

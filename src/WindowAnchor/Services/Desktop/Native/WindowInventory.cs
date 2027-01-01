@@ -55,6 +55,12 @@ public interface IRawWindowInventory
 {
     IReadOnlyList<ObservedWindow> EnumerateWindows();
     bool IsWindowAlive(IntPtr hWnd);
+
+    /// <summary>
+    /// Observes one specific top-level window without enumerating the entire desktop.
+    /// Returns <c>null</c> when the handle is no longer valid or single-HWND observation is unsupported.
+    /// </summary>
+    ObservedWindow? ObserveWindow(IntPtr hWnd) => null;
 }
 
 /// <summary>Native implementation of the raw top-level window inventory.</summary>
@@ -65,14 +71,33 @@ public sealed class WindowInventory : IRawWindowInventory
     public IReadOnlyList<ObservedWindow> EnumerateWindows()
     {
         var windows = new List<ObservedWindow>();
+        var processCache = new Dictionary<uint, (string ProcessName, string ExecutablePath)>();
 
         NativeMethodsWindow.EnumWindows((hWnd, _) =>
         {
-            windows.Add(ObserveWindow(hWnd));
+            windows.Add(ObserveWindowCore(hWnd, processCache, lightweightIfIneligible: true));
             return true;
         }, IntPtr.Zero);
 
         return ResolveTaskProxyWindows(windows);
+    }
+
+    public ObservedWindow? ObserveWindow(IntPtr hWnd)
+    {
+        if (hWnd == IntPtr.Zero || !NativeMethodsWindow.IsWindow(hWnd))
+            return null;
+
+        var processCache = new Dictionary<uint, (string ProcessName, string ExecutablePath)>();
+        ObservedWindow window = ObserveWindowCore(hWnd, processCache, lightweightIfIneligible: false);
+        if (window.OwnerHwnd != IntPtr.Zero &&
+            window.RootOwnerHwnd != IntPtr.Zero &&
+            window.RootOwnerHwnd != window.Hwnd &&
+            window.TaskSwitcherRepresentativeHwnd == window.Hwnd)
+        {
+            ObservedWindow root = ObserveWindowCore(window.RootOwnerHwnd, processCache, lightweightIfIneligible: true);
+            window = ResolveTaskProxyWindows([window, root])[0];
+        }
+        return window;
     }
 
     // Some frameworks put the taskbar/desktop identity on an invisible or zero-area owner,
@@ -99,7 +124,10 @@ public sealed class WindowInventory : IRawWindowInventory
 
     public bool IsWindowAlive(IntPtr hWnd) => NativeMethodsWindow.IsWindow(hWnd);
 
-    private static ObservedWindow ObserveWindow(IntPtr hWnd)
+    private static ObservedWindow ObserveWindowCore(
+        IntPtr hWnd,
+        Dictionary<uint, (string ProcessName, string ExecutablePath)> processCache,
+        bool lightweightIfIneligible)
     {
         bool isVisible = NativeMethodsWindow.IsWindowVisible(hWnd);
         IntPtr ownerHwnd = NativeMethodsWindow.GetWindow(hWnd, NativeMethodsWindow.GW_OWNER);
@@ -112,6 +140,40 @@ public sealed class WindowInventory : IRawWindowInventory
         if (rootOwnerHwnd == IntPtr.Zero)
             rootOwnerHwnd = hWnd;
         IntPtr taskSwitcherRepresentativeHwnd = FindTaskSwitcherRepresentative(rootOwnerHwnd);
+
+        uint threadId = NativeMethodsWindow.GetWindowThreadProcessId(hWnd, out uint processId);
+        // A zero result means the process could not be identified; retain the raw window with
+        // PID 0 so policy evaluation can still use its other facts.
+        if (threadId == 0)
+            processId = 0;
+
+        var className = new StringBuilder(256);
+        int classNameLength = NativeMethodsWindow.GetClassName(hWnd, className, className.Capacity);
+        string observedClassName = classNameLength > 0 ? className.ToString() : "";
+
+        // Invisible windows can never pass capture/match/close/minimize policies; only keep the
+        // lightweight metadata needed for ResolveTaskProxyWindows root-owner lookups.
+        if (lightweightIfIneligible && !isVisible)
+        {
+            return new ObservedWindow(
+                hWnd,
+                processId,
+                ownerHwnd,
+                IsVisible: false,
+                observedClassName,
+                "",
+                Bounds: null,
+                ExecutablePath: "",
+                ProcessName: "",
+                AppUserModelId: "",
+                extendedStyle,
+                IsCloaked: false,
+                rootOwnerHwnd,
+                taskSwitcherRepresentativeHwnd,
+                VisibleBounds: null,
+                CloakState: 0);
+        }
+
         bool isCloaked = NativeMethodsWindow.DwmGetWindowAttribute(
                 hWnd,
                 NativeMethodsWindow.DWMWA_CLOAKED,
@@ -119,9 +181,32 @@ public sealed class WindowInventory : IRawWindowInventory
                 sizeof(uint)) == 0 &&
             cloakState != 0;
 
-        var className = new StringBuilder(256);
-        int classNameLength = NativeMethodsWindow.GetClassName(hWnd, className, className.Capacity);
-        string observedClassName = classNameLength > 0 ? className.ToString() : "";
+        // Fast-skip non-Shell cloaked windows and tool/non-activatable surfaces for expensive
+        // process, DWM-frame, and COM AUMID queries.
+        bool isAppWindow = (extendedStyle & NativeMethodsWindow.WS_EX_APPWINDOW) != 0;
+        bool isToolOrNoActivate = (extendedStyle & NativeMethodsWindow.WS_EX_TOOLWINDOW) != 0 ||
+            ((extendedStyle & NativeMethodsWindow.WS_EX_NOACTIVATE) != 0 && !isAppWindow);
+        bool isDisqualifiedCloak = isCloaked && cloakState != WindowPolicyEvaluator.DwmCloakedByShell;
+        if (lightweightIfIneligible && (isToolOrNoActivate || isDisqualifiedCloak))
+        {
+            return new ObservedWindow(
+                hWnd,
+                processId,
+                ownerHwnd,
+                isVisible,
+                observedClassName,
+                "",
+                Bounds: null,
+                ExecutablePath: "",
+                ProcessName: "",
+                AppUserModelId: "",
+                extendedStyle,
+                isCloaked,
+                rootOwnerHwnd,
+                taskSwitcherRepresentativeHwnd,
+                VisibleBounds: null,
+                cloakState);
+        }
 
         var title = new StringBuilder(256);
         int titleLength = NativeMethodsWindow.GetWindowText(hWnd, title, title.Capacity);
@@ -147,28 +232,38 @@ public sealed class WindowInventory : IRawWindowInventory
                 visibleRect.Bottom);
         }
 
-        uint threadId = NativeMethodsWindow.GetWindowThreadProcessId(hWnd, out uint processId);
-        // A zero result means the process could not be identified; retain the raw window with
-        // PID 0 so policy evaluation can still use its other facts.
-        if (threadId == 0)
-            processId = 0;
-        string executablePath = "";
-        string processName = "";
-        try
+        string executablePath;
+        string processName;
+        if (processId == 0)
         {
-            using var process = Process.GetProcessById((int)processId);
-            processName = process.ProcessName;
+            processName = "";
+            executablePath = "";
         }
-
-        catch
+        else if (!processCache.TryGetValue(processId, out (string ProcessName, string ExecutablePath) cached))
         {
-            // Elevated or short-lived processes may not be queryable. The remaining raw facts
-            // are still useful to switch-risk policy and should not be discarded.
+            executablePath = QueryExecutablePath(processId);
+            processName = !string.IsNullOrEmpty(executablePath)
+                ? Path.GetFileNameWithoutExtension(executablePath)
+                : "";
+            if (string.IsNullOrEmpty(processName))
+            {
+                try
+                {
+                    using var process = Process.GetProcessById((int)processId);
+                    processName = process.ProcessName;
+                }
+                catch
+                {
+                    // Elevated or short-lived processes may not be queryable.
+                }
+            }
+            processCache[processId] = (processName, executablePath);
         }
-
-        executablePath = QueryExecutablePath(processId);
-        if (string.IsNullOrEmpty(processName) && !string.IsNullOrEmpty(executablePath))
-            processName = Path.GetFileNameWithoutExtension(executablePath);
+        else
+        {
+            processName = cached.ProcessName;
+            executablePath = cached.ExecutablePath;
+        }
 
         string appUserModelId = WebAppService.GetWindowAppUserModelId(hWnd);
         if (string.IsNullOrEmpty(appUserModelId) &&
@@ -200,7 +295,7 @@ public sealed class WindowInventory : IRawWindowInventory
             cloakState);
     }
 
-    private static string QueryExecutablePath(uint processId)
+    internal static string QueryExecutablePath(uint processId)
     {
         IntPtr process = NativeMethodsShell.OpenProcess(
             NativeMethodsShell.PROCESS_QUERY_LIMITED_INFORMATION, false, processId);

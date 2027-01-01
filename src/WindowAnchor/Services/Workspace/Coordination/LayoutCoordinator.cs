@@ -26,6 +26,11 @@ public class LayoutCoordinator : IAsyncDisposable
     private Task _activeDisplayChange = Task.CompletedTask;
     private TaskCompletionSource? _disposeCompletion;
     private bool _disposed;
+    private int _nonInteractiveRestoreDepth;
+
+    /// <summary>True while a startup or automatic display-recovery restore is running.</summary>
+    internal bool IsNonInteractiveRestoreActive =>
+        Volatile.Read(ref _nonInteractiveRestoreDepth) > 0;
 
     public LayoutCoordinator(
         MonitorService  monitorService,
@@ -232,13 +237,22 @@ public class LayoutCoordinator : IAsyncDisposable
             "Restoring a layout after its temporary display excursion returned",
             LogField.Identifier("workspaceId", workspace.WorkspaceId),
             LogField.Workspace("workspaceName", workspace.Name));
-        RestoreExecutionResult result = await _workspaceService
-            .RestoreWorkspaceWithExecutionResultAsync(
-                workspace,
-                RestoreMode.Standard,
-                WorkspaceCheckpointTrigger.AutomaticDisplayRestore,
-                token)
-            .ConfigureAwait(false);
+        RestoreExecutionResult result;
+        Interlocked.Increment(ref _nonInteractiveRestoreDepth);
+        try
+        {
+            result = await _workspaceService
+                .RestoreWorkspaceWithExecutionResultAsync(
+                    workspace,
+                    RestoreMode.Standard,
+                    WorkspaceCheckpointTrigger.AutomaticDisplayRestore,
+                    token)
+                .ConfigureAwait(false);
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _nonInteractiveRestoreDepth);
+        }
         if (token.IsCancellationRequested || result.WasCancelled)
             return result;
         if (NotifyCheckpointFailure(result))
@@ -280,11 +294,15 @@ public class LayoutCoordinator : IAsyncDisposable
     }
 
     /// <summary>Restores a workspace and shows a completion balloon.</summary>
-    public Task RestoreWorkspaceAsync(
+    public async Task RestoreWorkspaceAsync(
         WorkspaceSnapshot snapshot,
         CancellationToken token = default,
-        IProgress<RestoreProgressReport>? progress = null) =>
-        ExecuteRestoreAndNotifyAsync(
+        IProgress<RestoreProgressReport>? progress = null)
+    {
+        Interlocked.Increment(ref _nonInteractiveRestoreDepth);
+        try
+        {
+            await ExecuteRestoreAndNotifyAsync(
             snapshot,
             RestoreMode.Resume,
             "Requested a workspace restore",
@@ -297,7 +315,13 @@ public class LayoutCoordinator : IAsyncDisposable
             "Restore Needs Attention",
             "The workspace restore did not complete cleanly. Open the preview for details.",
             token,
-            progress);
+            progress).ConfigureAwait(false);
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _nonInteractiveRestoreDepth);
+        }
+    }
 
     /// <summary>
     /// Restores a workspace and then minimizes every window that is not part of it (nothing is

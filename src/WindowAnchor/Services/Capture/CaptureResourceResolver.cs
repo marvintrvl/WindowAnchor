@@ -90,7 +90,8 @@ internal sealed class CaptureResourceResolver
                     "Searching the jump list for an exact filename",
                     LogField.Public("candidateCount", candidates.Count));
                 string? exact = candidates.FirstOrDefault(candidate =>
-                    Path.GetFileName(candidate).Equals(filePath, StringComparison.OrdinalIgnoreCase));
+                    Path.GetFileName(candidate).Equals(filePath, StringComparison.OrdinalIgnoreCase) &&
+                    ExistsSafely(candidate));
                 if (exact != null)
                 {
                     filePath = exact;
@@ -150,7 +151,7 @@ internal sealed class CaptureResourceResolver
                                    titleLower.Contains(stem.ToLowerInvariant());
                         })
                         .OrderByDescending(candidate => Path.GetFileNameWithoutExtension(candidate).Length)
-                        .FirstOrDefault();
+                        .FirstOrDefault(ExistsSafely);
 
                     if (best != null)
                     {
@@ -286,7 +287,13 @@ internal sealed class CaptureResourceResolver
     }
 
     private List<string> GetRecentFiles(string executablePath, int maxFiles) =>
-        _jumpListService.GetRecentFilesForApp(executablePath, maxFiles);
+        _jumpListService.GetRecentFilesForApp(executablePath, maxFiles, verifyExistence: false);
+
+    private static bool ExistsSafely(string path)
+    {
+        try { return File.Exists(path) || Directory.Exists(path); }
+        catch { return false; }
+    }
 
     /// <summary>
     /// Searches common user-accessible locations. Exactly one match is required; multiple matches
@@ -314,6 +321,14 @@ internal sealed class CaptureResourceResolver
         return SearchFileInCommonLocations(filename, searchRoots, budget, out timedOut);
     }
 
+    private static readonly HashSet<string> SkippedCacheDirectories = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".git",
+        "node_modules",
+        ".vs",
+        "__pycache__"
+    };
+
     /// <summary>Deterministic search-root overload used by service-level equivalence tests.</summary>
     internal static string? SearchFileInCommonLocations(
         string filename,
@@ -325,14 +340,13 @@ internal sealed class CaptureResourceResolver
         timedOut = false;
 
         var matches = new List<string>();
+        var matchSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         budget.StartMeasuring();
         try
         {
-            foreach (string root in searchRoots
-                         .Where(Directory.Exists)
-                         .Distinct(StringComparer.OrdinalIgnoreCase))
+            foreach (string root in DeduplicateRoots(searchRoots))
             {
-                SearchDirectoryRecursive(root, filename, matches, budget, ref timedOut);
+                SearchDirectoryBreadthFirst(root, filename, matches, matchSet, budget, ref timedOut);
                 if (matches.Count > 1 || timedOut) return null;
             }
         }
@@ -344,49 +358,80 @@ internal sealed class CaptureResourceResolver
         return matches.Count == 1 ? matches[0] : null;
     }
 
-    private static void SearchDirectoryRecursive(
-        string directory,
+    private static IReadOnlyList<string> DeduplicateRoots(IEnumerable<string> searchRoots)
+    {
+        // OneDrive Known Folder Backup commonly places Documents/Desktop inside %OneDrive%.
+        // Sort shortest-first and drop any root already contained inside a previously kept parent.
+        var kept = new List<string>();
+        foreach (string candidate in searchRoots
+                     .Where(path => !string.IsNullOrWhiteSpace(path) && Directory.Exists(path))
+                     .Select(path =>
+                     {
+                         try { return Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar); }
+                         catch { return ""; }
+                     })
+                     .Where(path => path.Length > 0)
+                     .Distinct(StringComparer.OrdinalIgnoreCase)
+                     .OrderBy(path => path.Length))
+        {
+            bool coveredByParent = kept.Any(parent =>
+                candidate.StartsWith(parent + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase));
+            if (!coveredByParent)
+                kept.Add(candidate);
+        }
+        return kept;
+    }
+
+    private static void SearchDirectoryBreadthFirst(
+        string root,
         string filename,
         List<string> matches,
+        HashSet<string> matchSet,
         CaptureResourceSearchBudget budget,
         ref bool timedOut)
     {
-        if (!budget.CanContinue)
-        {
-            timedOut = true;
-            return;
-        }
+        var queue = new Queue<string>();
+        queue.Enqueue(root);
 
-        try
+        while (queue.Count > 0)
         {
-            foreach (string file in Directory.EnumerateFiles(directory, filename))
+            if (!budget.CanContinue)
             {
-                if (!matches.Contains(file, StringComparer.OrdinalIgnoreCase))
-                    matches.Add(file);
-                if (matches.Count > 1) return;
+                timedOut = true;
+                return;
             }
-        }
-        catch
-        {
-            // Cloud placeholders and inaccessible folders are isolated to this directory.
-        }
 
-        if (matches.Count > 1) return;
+            string directory = queue.Dequeue();
+            try
+            {
+                foreach (string file in Directory.EnumerateFiles(directory, filename))
+                {
+                    if (matchSet.Add(file))
+                        matches.Add(file);
+                    if (matches.Count > 1) return;
+                }
+            }
+            catch
+            {
+                // Cloud placeholders and inaccessible folders are isolated to this directory.
+            }
 
-        IEnumerable<string> subdirectories;
-        try
-        {
-            subdirectories = Directory.EnumerateDirectories(directory).ToList();
-        }
-        catch
-        {
-            return;
-        }
+            if (matches.Count > 1) return;
 
-        foreach (string subdirectory in subdirectories)
-        {
-            SearchDirectoryRecursive(subdirectory, filename, matches, budget, ref timedOut);
-            if (matches.Count > 1 || timedOut) return;
+            try
+            {
+                foreach (string subdirectory in Directory.EnumerateDirectories(directory))
+                {
+                    string name = Path.GetFileName(subdirectory);
+                    if (SkippedCacheDirectories.Contains(name))
+                        continue;
+                    queue.Enqueue(subdirectory);
+                }
+            }
+            catch
+            {
+                // Inaccessible directories are skipped without aborting sibling folders.
+            }
         }
     }
 

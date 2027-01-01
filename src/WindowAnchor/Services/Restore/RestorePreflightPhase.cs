@@ -98,9 +98,10 @@ internal sealed class RestorePreflightPhase
                 continue;
             }
 
-            bool onlyExplorerPostAction = entryActions.Length > 0 && entryActions.All(action =>
-                action.Action.Kind == RestoreActionKind.RestoreExplorerTabs);
-            if ((firstAction is null || onlyExplorerPostAction) && entry.SelectedMatch is not null)
+            bool onlyPostActions = entryActions.Length > 0 && entryActions.All(action =>
+                action.Action.Kind is RestoreActionKind.RestoreExplorerTabs or
+                    RestoreActionKind.MoveWindowToVirtualDesktop);
+            if ((firstAction is null || onlyPostActions) && entry.SelectedMatch is not null)
             {
                 IntPtr handle = new(entry.SelectedMatch.WindowHandle);
                 state.Status = RestoreExecutionEntryStatus.Restored;

@@ -222,9 +222,10 @@ public sealed class InventoryWindowPlacementProbe : IWindowPlacementProbe
 
     public WindowPlacementObservation Observe(IntPtr hwnd)
     {
-        Dictionary<IntPtr, (uint Pid, WindowRecord Record)> windows =
-            _inventory.GetWindowsWithPids(WindowCandidatePolicy.RestoreMatchCandidate);
-        if (windows.TryGetValue(hwnd, out (uint Pid, WindowRecord Record) observed))
+        if (_inventory.TryGetWindowWithPid(
+                hwnd,
+                WindowCandidatePolicy.RestoreMatchCandidate,
+                out (uint Pid, WindowRecord Record) observed))
         {
             WindowRecord record = observed.Record;
             return new WindowPlacementObservation(

@@ -4,20 +4,22 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
     Title="WindowAnchor — Help &amp; Guide"
-    Width="860" Height="720"
-    MinWidth="700" MinHeight="560"
+    Width="860" Height="700"
+    MinWidth="700" MinHeight="540"
     WindowStartupLocation="CenterScreen"
     ExtendsContentIntoTitleBar="True"
     ShowInTaskbar="True">
 
     <ui:FluentWindow.Resources>
-        <Style x:Key="SectionCard" TargetType="Border">
-            <Setter Property="Background" Value="{DynamicResource CardBackgroundFillColorDefaultBrush}"/>
-            <Setter Property="BorderBrush" Value="{DynamicResource CardStrokeColorDefaultBrush}"/>
-            <Setter Property="BorderThickness" Value="1"/>
-            <Setter Property="CornerRadius" Value="8"/>
-            <Setter Property="Padding" Value="16"/>
-            <Setter Property="Margin" Value="0,0,0,10"/>
+        <!-- Unified section block inside the flowing tabbed panel -->
+        <Style x:Key="SectionBlock" TargetType="StackPanel">
+            <Setter Property="Margin" Value="0,18,0,18"/>
+        </Style>
+        <Style x:Key="SectionDivider" TargetType="Border">
+            <Setter Property="Height" Value="1.5"/>
+            <Setter Property="SnapsToDevicePixels" Value="True"/>
+            <Setter Property="Background" Value="{DynamicResource ControlStrongStrokeColorDefaultBrush}"/>
+            <Setter Property="Opacity" Value="0.32"/>
         </Style>
         <Style x:Key="SectionTitle" TargetType="TextBlock">
             <Setter Property="FontSize" Value="15"/>
@@ -27,14 +29,120 @@
         </Style>
         <Style x:Key="BodyText" TargetType="TextBlock">
             <Setter Property="FontSize" Value="13"/>
-            <Setter Property="LineHeight" Value="20"/>
+            <Setter Property="LineHeight" Value="21"/>
             <Setter Property="TextWrapping" Value="Wrap"/>
             <Setter Property="Foreground" Value="{DynamicResource TextFillColorSecondaryBrush}"/>
         </Style>
         <Style x:Key="ModeTitle" TargetType="TextBlock">
-            <Setter Property="FontSize" Value="13"/>
+            <Setter Property="FontSize" Value="14.5"/>
             <Setter Property="FontWeight" Value="SemiBold"/>
             <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}"/>
+            <Setter Property="Margin" Value="0,0,0,4"/>
+        </Style>
+
+        <!-- Connected tab item whose selected surface flows directly into the content panel -->
+        <Style x:Key="ConnectedTabItemStyle" TargetType="TabItem">
+            <Setter Property="Foreground" Value="{DynamicResource TextFillColorSecondaryBrush}"/>
+            <Setter Property="FontSize" Value="13"/>
+            <Setter Property="FontWeight" Value="Normal"/>
+            <Setter Property="Padding" Value="18,10"/>
+            <Setter Property="Margin" Value="0,3,-1,0"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Panel.ZIndex" Value="0"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="TabItem">
+                        <Grid SnapsToDevicePixels="True">
+                            <Border x:Name="TabBorder"
+                                    Background="Transparent"
+                                    BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                                    BorderThickness="1,1,1,0"
+                                    CornerRadius="6,6,0,0">
+                                <Grid>
+                                    <Border x:Name="AccentBar"
+                                            Height="3"
+                                            Margin="-1,0,-1,0"
+                                            VerticalAlignment="Top"
+                                            CornerRadius="5,5,0,0"
+                                            Visibility="Collapsed"
+                                            Background="{DynamicResource SystemAccentColorPrimaryBrush}"/>
+                                    <ContentPresenter x:Name="ContentSite"
+                                                      ContentSource="Header"
+                                                      HorizontalAlignment="Center"
+                                                      VerticalAlignment="Center"
+                                                      Margin="{TemplateBinding Padding}"
+                                                      RecognizesAccessKey="True"/>
+                                </Grid>
+                            </Border>
+                            <!-- Covers the panel's top border line under the active tab -->
+                            <Border x:Name="BottomBridge"
+                                    Height="2"
+                                    VerticalAlignment="Bottom"
+                                    Margin="1,0,1,-1"
+                                    Visibility="Collapsed"
+                                    Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"/>
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter Property="Foreground"
+                                        Value="{DynamicResource TextFillColorPrimaryBrush}"/>
+                            </Trigger>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter Property="Panel.ZIndex" Value="2"/>
+                                <Setter Property="Margin" Value="0,0,-1,0"/>
+                                <Setter Property="FontWeight" Value="SemiBold"/>
+                                <Setter Property="Foreground"
+                                        Value="{DynamicResource TextFillColorPrimaryBrush}"/>
+                                <Setter TargetName="TabBorder" Property="Background"
+                                        Value="{DynamicResource CardBackgroundFillColorDefaultBrush}"/>
+                                <Setter TargetName="TabBorder" Property="BorderBrush"
+                                        Value="{DynamicResource CardStrokeColorDefaultBrush}"/>
+                                <Setter TargetName="TabBorder" Property="BorderThickness"
+                                        Value="1,0,1,0"/>
+                                <Setter TargetName="AccentBar" Property="Visibility" Value="Visible"/>
+                                <Setter TargetName="BottomBridge" Property="Visibility" Value="Visible"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Connected TabControl whose header strip sits directly on top of the unified content card -->
+        <Style x:Key="ConnectedTabControlStyle" TargetType="TabControl">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Padding" Value="0"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="TabControl">
+                        <Grid KeyboardNavigation.TabNavigation="Local" SnapsToDevicePixels="True">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="*"/>
+                            </Grid.RowDefinitions>
+
+                            <TabPanel x:Name="HeaderPanel"
+                                      Grid.Row="0"
+                                      IsItemsHost="True"
+                                      Panel.ZIndex="1"
+                                      Margin="0,0,0,0"/>
+
+                            <Border x:Name="ContentPanel"
+                                    Grid.Row="1"
+                                    Panel.ZIndex="0"
+                                    Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"
+                                    BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                                    BorderThickness="1"
+                                    CornerRadius="0,8,8,8">
+                                <ContentPresenter x:Name="PART_SelectedContentHost"
+                                                  ContentSource="SelectedContent"
+                                                  Margin="0"/>
+                            </Border>
+                        </Grid>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
         </Style>
     </ui:FluentWindow.Resources>
 
@@ -49,210 +157,163 @@
         <ui:TitleBar Grid.Row="0" Title="WindowAnchor — Help &amp; Guide"
                      ShowMinimize="False" ShowMaximize="False"/>
 
-        <Border Grid.Row="1" Margin="24,14,24,8" Padding="18,14"
-                Background="{DynamicResource AccentFillColorSecondaryBrush}"
-                CornerRadius="9">
-            <Grid>
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*"/>
-                    <ColumnDefinition Width="Auto"/>
-                </Grid.ColumnDefinitions>
-                <StackPanel>
-                    <TextBlock x:Name="GuideTitleText" Text="WindowAnchor Help &amp; Reference"
-                               FontSize="22" FontWeight="SemiBold"
-                               Foreground="{DynamicResource TextFillColorPrimaryBrush}"/>
-                    <TextBlock x:Name="GuideSubtitleText"
-                               Text="Everything needed to save, restore, and troubleshoot a workspace—without leaving the app."
-                               Margin="0,4,0,0" FontSize="13" TextWrapping="Wrap"
-                               Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
-                </StackPanel>
-                <Border x:Name="FirstRunBadge" Grid.Column="1" Visibility="Collapsed"
-                        VerticalAlignment="Top" Margin="16,2,0,0" Padding="9,4"
-                        Background="{DynamicResource SystemAccentColorPrimaryBrush}"
-                        CornerRadius="10">
-                    <TextBlock Text="FIRST RUN" Foreground="White"
-                               FontSize="10" FontWeight="Bold"/>
-                </Border>
-            </Grid>
-        </Border>
+        <StackPanel Grid.Row="1" Margin="24,10,24,14">
+            <TextBlock x:Name="GuideTitleText" Text="WindowAnchor Help &amp; Reference"
+                       FontSize="21" FontWeight="SemiBold"
+                       Foreground="{DynamicResource TextFillColorPrimaryBrush}"/>
+            <TextBlock x:Name="GuideSubtitleText"
+                       Text="Setup, restore modes, matching behavior, and troubleshooting."
+                       Margin="0,3,0,0" FontSize="12" TextWrapping="Wrap"
+                       Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+        </StackPanel>
 
-        <TabControl Grid.Row="2" Margin="24,4,24,10" Padding="2">
+        <TabControl Grid.Row="2"
+                    Margin="24,0,24,14"
+                    Style="{StaticResource ConnectedTabControlStyle}"
+                    ItemContainerStyle="{StaticResource ConnectedTabItemStyle}">
             <TabItem Header="Getting started">
-                <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="12,16,12,8">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="24,6,24,12">
                     <StackPanel>
-                        <Border Style="{StaticResource SectionCard}">
-                            <StackPanel>
-                                <TextBlock Text="WindowAnchor lives in the notification area" Style="{StaticResource SectionTitle}"/>
-                                <TextBlock Style="{StaticResource BodyText}"
-                                           Text="Closing Settings or this guide does not exit WindowAnchor. Look near the Windows clock for the anchor icon. Right-click it to save, restore, switch, undo, open Settings, or return to this guide."/>
-                            </StackPanel>
-                        </Border>
+                        <StackPanel Style="{StaticResource SectionBlock}">
+                            <TextBlock Text="WindowAnchor lives in the notification area" Style="{StaticResource SectionTitle}"/>
+                            <TextBlock Style="{StaticResource BodyText}"
+                                       Text="Closing Settings or this guide does not exit WindowAnchor. Look near the Windows clock for the anchor icon. Right-click it to save, restore, switch, undo, open Settings, or return to this guide."/>
+                        </StackPanel>
+                        <Border Style="{StaticResource SectionDivider}"/>
 
-                        <Border Style="{StaticResource SectionCard}">
-                            <StackPanel>
-                                <TextBlock Text="1. Arrange and save" Style="{StaticResource SectionTitle}"/>
-                                <TextBlock Style="{StaticResource BodyText}"
-                                           Text="Arrange the windows you want, choose Save current workspace, select the relevant monitors and windows, and give the workspace a name. File and folder detection is optional; enable it when reopening documents matters more than the extra capture work."/>
-                            </StackPanel>
-                        </Border>
+                        <StackPanel Style="{StaticResource SectionBlock}">
+                            <TextBlock Text="1. Arrange and save" Style="{StaticResource SectionTitle}"/>
+                            <TextBlock Style="{StaticResource BodyText}"
+                                       Text="Arrange the windows you want, choose Save current workspace, select the relevant monitors and windows, and give the workspace a name. File and folder detection is optional; enable it when reopening documents matters more than the extra capture work."/>
+                        </StackPanel>
+                        <Border Style="{StaticResource SectionDivider}"/>
 
-                        <Border Style="{StaticResource SectionCard}">
-                            <StackPanel>
-                                <TextBlock Text="2. Restore or switch" Style="{StaticResource SectionTitle}"/>
-                                <TextBlock Style="{StaticResource BodyText}"
-                                           Text="Restore reuses suitable windows and recreates missing entries according to the workspace mode. Exact Switch additionally asks unrelated task windows to close. Align + minimize others restores the workspace and minimizes other windows without closing them."/>
-                            </StackPanel>
-                        </Border>
+                        <StackPanel Style="{StaticResource SectionBlock}">
+                            <TextBlock Text="2. Restore or switch" Style="{StaticResource SectionTitle}"/>
+                            <TextBlock Style="{StaticResource BodyText}"
+                                       Text="Restore reuses suitable windows and recreates missing entries according to the workspace mode. Exact Switch additionally asks unrelated task windows to close. Align + minimize others restores the workspace and minimizes other windows without closing them."/>
+                        </StackPanel>
+                        <Border Style="{StaticResource SectionDivider}"/>
 
-                        <Border Style="{StaticResource SectionCard}">
-                            <StackPanel>
-                                <TextBlock Text="3. Review, execute, and verify" Style="{StaticResource SectionTitle}"/>
-                                <TextBlock Style="{StaticResource BodyText}"
-                                           Text="WindowAnchor inventories the desktop, matches each saved entry, builds a plan, optionally asks for approval, executes approved actions, and verifies final placement. Ambiguous or blocked entries still require attention even when routine previews are disabled."/>
-                            </StackPanel>
-                        </Border>
+                        <StackPanel Style="{StaticResource SectionBlock}">
+                            <TextBlock Text="3. Review, execute, and verify" Style="{StaticResource SectionTitle}"/>
+                            <TextBlock Style="{StaticResource BodyText}"
+                                       Text="WindowAnchor inventories the desktop, matches each saved entry, builds a plan, optionally asks for approval, executes approved actions, and verifies final placement. Ambiguous or blocked entries still require attention even when routine previews are disabled."/>
+                        </StackPanel>
                     </StackPanel>
                 </ScrollViewer>
             </TabItem>
 
             <TabItem Header="Restore modes">
-                <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="12,16,12,8">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="24,6,24,12">
                     <StackPanel>
-                        <Border Style="{StaticResource SectionCard}">
-                            <StackPanel>
-                                <TextBlock Text="Resume" Style="{StaticResource ModeTitle}"/>
-                                <TextBlock Style="{StaticResource BodyText}" Text="Best general-purpose choice. Reuse confidently matched windows, launch missing entries when possible, and apply their saved placement."/>
-                            </StackPanel>
-                        </Border>
-                        <Border Style="{StaticResource SectionCard}">
-                            <StackPanel>
-                                <TextBlock Text="Repair" Style="{StaticResource ModeTitle}"/>
-                                <TextBlock Style="{StaticResource BodyText}" Text="Correct placement differences on windows that already exist. Missing applications are not launched."/>
-                            </StackPanel>
-                        </Border>
-                        <Border Style="{StaticResource SectionCard}">
-                            <StackPanel>
-                                <TextBlock Text="Move Existing" Style="{StaticResource ModeTitle}"/>
-                                <TextBlock Style="{StaticResource BodyText}" Text="Move matched live windows to their saved targets and never launch missing applications. Useful when you only want to rearrange what is already open."/>
-                            </StackPanel>
-                        </Border>
-                        <Border Style="{StaticResource SectionCard}">
-                            <StackPanel>
-                                <TextBlock Text="Launch Fresh" Style="{StaticResource ModeTitle}"/>
-                                <TextBlock Style="{StaticResource BodyText}" Text="Prefer a distinct new instance when the application has a reliable launch contract. When it cannot safely create another instance, WindowAnchor reports the limitation and chooses the safest supported behavior."/>
-                            </StackPanel>
-                        </Border>
-                        <Border Style="{StaticResource SectionCard}">
-                            <StackPanel>
-                                <TextBlock Text="Exact Switch" Style="{StaticResource ModeTitle}"/>
-                                <TextBlock Style="{StaticResource BodyText}" Text="Gracefully close unrelated user-facing task windows, preserve destination and protected entries, then resume the target workspace. Review the plan before using this mode with unsaved work."/>
-                            </StackPanel>
-                        </Border>
-                        <Border Style="{StaticResource SectionCard}">
-                            <StackPanel>
-                                <TextBlock Text="Preview Only" Style="{StaticResource ModeTitle}"/>
-                                <TextBlock Style="{StaticResource BodyText}" Text="Inspect matches, launch requirements, monitor mapping, warnings, and planned actions without crossing a mutation boundary."/>
-                            </StackPanel>
-                        </Border>
-                        <Border Style="{StaticResource SectionCard}">
-                            <StackPanel>
-                                <TextBlock Text="Selective and Align + minimize" Style="{StaticResource ModeTitle}"/>
-                                <TextBlock Style="{StaticResource BodyText}" Text="Selective Restore limits Resume to chosen entries or monitors. Align + minimize restores the workspace and minimizes unrelated windows; it does not perform an Exact Switch."/>
-                            </StackPanel>
-                        </Border>
+                        <StackPanel Style="{StaticResource SectionBlock}">
+                            <TextBlock Text="Resume" Style="{StaticResource ModeTitle}"/>
+                            <TextBlock Style="{StaticResource BodyText}" Text="Best general-purpose choice. Reuse confidently matched windows, launch missing entries when possible, and apply their saved placement."/>
+                        </StackPanel>
+                        <Border Style="{StaticResource SectionDivider}"/>
+                        <StackPanel Style="{StaticResource SectionBlock}">
+                            <TextBlock Text="Move existing" Style="{StaticResource ModeTitle}"/>
+                            <TextBlock Style="{StaticResource BodyText}" Text="Move matched live windows to their saved targets and never launch missing applications. Useful when you only want to rearrange what is already open."/>
+                        </StackPanel>
+                        <Border Style="{StaticResource SectionDivider}"/>
+                        <StackPanel Style="{StaticResource SectionBlock}">
+                            <TextBlock Text="Exact switch" Style="{StaticResource ModeTitle}"/>
+                            <TextBlock Style="{StaticResource BodyText}" Text="Gracefully close unrelated user-facing task windows, preserve destination and protected entries, then resume the target workspace. Review the plan before using this mode with unsaved work."/>
+                        </StackPanel>
+                        <Border Style="{StaticResource SectionDivider}"/>
+                        <StackPanel Style="{StaticResource SectionBlock}">
+                            <TextBlock Text="Preview only" Style="{StaticResource ModeTitle}"/>
+                            <TextBlock Style="{StaticResource BodyText}" Text="Inspect matches, launch requirements, monitor mapping, warnings, and planned actions without crossing a mutation boundary."/>
+                        </StackPanel>
+                        <Border Style="{StaticResource SectionDivider}"/>
+                        <StackPanel Style="{StaticResource SectionBlock}">
+                            <TextBlock Text="Selective and Align + minimize" Style="{StaticResource ModeTitle}"/>
+                            <TextBlock Style="{StaticResource BodyText}" Text="Selective Restore limits Resume to chosen entries or monitors. Align + minimize restores the workspace and minimizes unrelated windows; it does not perform an Exact Switch."/>
+                        </StackPanel>
+                        <Border Style="{StaticResource SectionDivider}"/>
+                        <StackPanel Style="{StaticResource SectionBlock}">
+                            <TextBlock Text="Legacy modes (Repair, Launch fresh)" Style="{StaticResource ModeTitle}"/>
+                            <TextBlock Style="{StaticResource BodyText}" Text="Existing workspaces saved with Repair or Launch fresh keep working as before and appear marked (legacy) in Workspace Windows."/>
+                        </StackPanel>
                     </StackPanel>
                 </ScrollViewer>
             </TabItem>
 
             <TabItem Header="Policies &amp; options">
-                <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="12,16,12,8">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="24,6,24,12">
                     <StackPanel>
-                        <Border Style="{StaticResource SectionCard}">
-                            <StackPanel>
-                                <TextBlock Text="Per-window restore policies" Style="{StaticResource SectionTitle}"/>
-                                <TextBlock Style="{StaticResource BodyText}"
-                                           Text="Workspace Default follows the selected mode. Reuse Existing prefers a current match. Launch If Missing may recreate an absent entry. Always Launch New requests a separate instance. Never Launch only reuses. Never Close protects a matching window during Exact Switch. Ignore During Switch neither restores nor closes that entry during a switch."/>
-                            </StackPanel>
-                        </Border>
-                        <Border Style="{StaticResource SectionCard}">
-                            <StackPanel>
-                                <TextBlock Text="Restore Preview" Style="{StaticResource SectionTitle}"/>
-                                <TextBlock Style="{StaticResource BodyText}" Text="When enabled, manual restores show the planned matches and actions before execution. When disabled, routine executable plans continue immediately, but ambiguity and blocking errors still open the review dialog because WindowAnchor needs a safe decision."/>
-                            </StackPanel>
-                        </Border>
-                        <Border Style="{StaticResource SectionCard}">
-                            <StackPanel>
-                                <TextBlock Text="Rescue active window" Style="{StaticResource SectionTitle}"/>
-                                <TextBlock Style="{StaticResource BodyText}" Text="Use the tray's Rescue Active Window command after selecting a window that is partly or fully off-screen. It moves only that foreground window into the nearest reachable monitor work area when less than the configured visible-area threshold remains on screen. It does not restore a workspace, reopen applications, change other windows, or unmaximize a maximized window."/>
-                            </StackPanel>
-                        </Border>
-                        <Border Style="{StaticResource SectionCard}">
-                            <StackPanel>
-                                <TextBlock Text="Recovery checkpoints and Undo" Style="{StaticResource SectionTitle}"/>
-                                <TextBlock Style="{StaticResource BodyText}" Text="When enabled, WindowAnchor captures a local metadata-only recovery point before restore mutations. Disabling checkpoints reduces work but new operations cannot create an Undo point. Undo uses the normal matching and restore pipeline; applications may still refuse to close, launch, or move."/>
-                            </StackPanel>
-                        </Border>
-                        <Border Style="{StaticResource SectionCard}">
-                            <StackPanel>
-                                <TextBlock Text="Startup, notifications, hotkeys, and monitors" Style="{StaticResource SectionTitle}"/>
-                                <TextBlock Style="{StaticResource BodyText}" Text="Startup controls whether nothing, the default workspace, the most recently saved workspace, or a chooser runs after launch. Notifications affect tray messages, not this guide. Hotkeys can restore or switch the default and first three ordered workspaces. Monitor aliases change display names without changing stable monitor identity."/>
-                            </StackPanel>
-                        </Border>
-                        <Border Style="{StaticResource SectionCard}">
-                            <StackPanel>
-                                <TextBlock Text="Browser connection" Style="{StaticResource SectionTitle}"/>
-                                <TextBlock Style="{StaticResource BodyText}" Text="The optional Chromium and Firefox connectors add metadata-based tab/session capture. Private windows, cookies, passwords, general history, page bodies, and Firefox container identity are excluded. Dedicated URL patterns intentionally read matching address bars so selected sites can reopen as separate windows; leave the list empty if you do not need that behavior."/>
-                            </StackPanel>
-                        </Border>
-                        <Border Style="{StaticResource SectionCard}">
-                            <StackPanel>
-                                <TextBlock Text="File Explorer tabs" Style="{StaticResource SectionTitle}"/>
-                                <TextBlock Style="{StaticResource BodyText}" Text="On Windows 11, enabling Save open files also records every folder tab in each selected File Explorer window and which tab was active. Restore adds only missing saved tabs to the assigned Explorer window, leaves unrelated tabs open, and reselects the saved active tab. Missing folders are reported as a partial restore instead of closing tabs or guessing another location."/>
-                            </StackPanel>
-                        </Border>
-                        <Border Style="{StaticResource SectionCard}">
-                            <StackPanel>
-                                <TextBlock Text="VS Code workspaces" Style="{StaticResource SectionTitle}"/>
-                                <TextBlock Style="{StaticResource BodyText}" Text="When file detection identifies a `.code-workspace` file or a project folder, WindowAnchor saves that workspace context separately from an open document. Restore opens it through VS Code in a new or assigned editor window according to the entry policy. A title alone is not treated as a workspace path; Cursor continues to use its normal registered-file handler."/>
-                            </StackPanel>
-                        </Border>
+                        <StackPanel Style="{StaticResource SectionBlock}">
+                            <TextBlock Text="Per-window restore policies" Style="{StaticResource SectionTitle}"/>
+                            <TextBlock Style="{StaticResource BodyText}"
+                                       Text="Workspace Default follows the selected mode. Reuse Existing prefers a current match. Launch If Missing may recreate an absent entry. Always Launch New requests a separate instance. Never Launch only reuses. Never Close protects a matching window during Exact Switch. Ignore During Switch neither restores nor closes that entry during a switch."/>
+                        </StackPanel>
+                        <Border Style="{StaticResource SectionDivider}"/>
+                        <StackPanel Style="{StaticResource SectionBlock}">
+                            <TextBlock Text="Restore Preview" Style="{StaticResource SectionTitle}"/>
+                            <TextBlock Style="{StaticResource BodyText}" Text="When enabled, manual restores show the planned matches and actions before execution. When disabled, routine executable plans continue immediately, but ambiguity and blocking errors still open the review dialog because WindowAnchor needs a safe decision."/>
+                        </StackPanel>
+                        <Border Style="{StaticResource SectionDivider}"/>
+                        <StackPanel Style="{StaticResource SectionBlock}">
+                            <TextBlock Text="Rescue active window" Style="{StaticResource SectionTitle}"/>
+                            <TextBlock Style="{StaticResource BodyText}" Text="Use the tray's Rescue Active Window command after selecting a window that is partly or fully off-screen. It moves only that foreground window into the nearest reachable monitor work area when less than the configured visible-area threshold remains on screen. It does not restore a workspace, reopen applications, change other windows, or unmaximize a maximized window."/>
+                        </StackPanel>
+                        <Border Style="{StaticResource SectionDivider}"/>
+                        <StackPanel Style="{StaticResource SectionBlock}">
+                            <TextBlock Text="Recovery checkpoints and Undo" Style="{StaticResource SectionTitle}"/>
+                            <TextBlock Style="{StaticResource BodyText}" Text="When enabled, WindowAnchor captures a local metadata-only recovery point before restore mutations. Disabling checkpoints reduces work for routine restores, while switches and Undo always preserve their recovery checkpoint."/>
+                        </StackPanel>
+                        <Border Style="{StaticResource SectionDivider}"/>
+                        <StackPanel Style="{StaticResource SectionBlock}">
+                            <TextBlock Text="Startup, notifications, hotkeys, and monitors" Style="{StaticResource SectionTitle}"/>
+                            <TextBlock Style="{StaticResource BodyText}" Text="Startup controls whether nothing, the default workspace, the most recently saved workspace, or a chooser runs after launch. Notifications affect tray messages, not this guide. Hotkeys can restore or switch the default and first three ordered workspaces. Monitor aliases change display names without changing stable monitor identity."/>
+                        </StackPanel>
+                        <Border Style="{StaticResource SectionDivider}"/>
+                        <StackPanel Style="{StaticResource SectionBlock}">
+                            <TextBlock Text="Browser connection" Style="{StaticResource SectionTitle}"/>
+                            <TextBlock Style="{StaticResource BodyText}" Text="The optional Chromium and Firefox connectors add metadata-based tab/session capture. Private windows, cookies, passwords, general history, page bodies, and Firefox container identity are excluded. Dedicated URL patterns intentionally read matching address bars so selected sites can reopen as separate windows; leave the list empty if you do not need that behavior."/>
+                        </StackPanel>
+                        <Border Style="{StaticResource SectionDivider}"/>
+                        <StackPanel Style="{StaticResource SectionBlock}">
+                            <TextBlock Text="File Explorer tabs" Style="{StaticResource SectionTitle}"/>
+                            <TextBlock Style="{StaticResource BodyText}" Text="On Windows 11, enabling Save open files also records every folder tab in each selected File Explorer window and which tab was active. Restore adds only missing saved tabs to the assigned Explorer window, leaves unrelated tabs open, and reselects the saved active tab. Missing folders are reported as a partial restore instead of closing tabs or guessing another location."/>
+                        </StackPanel>
+                        <Border Style="{StaticResource SectionDivider}"/>
+                        <StackPanel Style="{StaticResource SectionBlock}">
+                            <TextBlock Text="VS Code workspaces" Style="{StaticResource SectionTitle}"/>
+                            <TextBlock Style="{StaticResource BodyText}" Text="When file detection identifies a .code-workspace file or a project folder, WindowAnchor saves that workspace context separately from an open document. Restore opens it through VS Code in a new or assigned editor window according to the entry policy."/>
+                        </StackPanel>
                     </StackPanel>
                 </ScrollViewer>
             </TabItem>
 
             <TabItem Header="Matching &amp; privacy">
-                <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="12,16,12,8">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="24,6,24,12">
                     <StackPanel>
-                        <Border Style="{StaticResource SectionCard}">
-                            <StackPanel>
-                                <TextBlock Text="How windows are identified" Style="{StaticResource SectionTitle}"/>
-                                <TextBlock Style="{StaticResource BodyText}" Text="WindowAnchor combines executable or package identity, window class, document/folder/browser evidence, title similarity, process evidence, and weak geometry context. It assigns one live window to at most one saved entry. Low-confidence or tied candidates are shown for selection instead of being guessed."/>
-                            </StackPanel>
-                        </Border>
-                        <Border Style="{StaticResource SectionCard}">
-                            <StackPanel>
-                                <TextBlock Text="Remembered choices" Style="{StaticResource SectionTitle}"/>
-                                <TextBlock Style="{StaticResource BodyText}" Text="A remembered ambiguity choice is scoped to a stable workspace and entry ID and stores composite application identity—not a temporary process ID or window handle. Clear remembered choices from Settings whenever an application’s windows change purpose."/>
-                            </StackPanel>
-                        </Border>
-                        <Border Style="{StaticResource SectionCard}">
-                            <StackPanel>
-                                <TextBlock Text="Updates and changing monitors" Style="{StaticResource SectionTitle}"/>
-                                <TextBlock Style="{StaticResource BodyText}" Text="Store applications use stable package activation identities. Recognized Squirrel applications with versioned app-* folders can resolve to the newest installed executable. When the saved monitor is unavailable, semantic or normalized layout is mapped deterministically onto a visible monitor and may be clamped to its work area."/>
-                            </StackPanel>
-                        </Border>
-                        <Border Style="{StaticResource SectionCard}">
-                            <StackPanel>
-                                <TextBlock Text="Local data and diagnostics" Style="{StaticResource SectionTitle}"/>
-                                <TextBlock Style="{StaticResource BodyText}" Text="Workspaces, settings, learned matches, and checkpoints are stored locally in versioned JSON. Diagnostic output uses structured sensitivity labels and redaction. WindowAnchor does not store screenshots, browser page contents, cookies, credentials, or runtime HWND/PID values as learned identity."/>
-                            </StackPanel>
-                        </Border>
-                        <Border Style="{StaticResource SectionCard}">
-                            <StackPanel>
-                                <TextBlock Text="Important limits" Style="{StaticResource SectionTitle}"/>
-                                <TextBlock Style="{StaticResource BodyText}" Text="WindowAnchor cannot guarantee that another application has saved its documents, that every app supports multiple instances, or that an app will accept a requested close or position. Review destructive plans, save important work first, and use the progress and result details when an entry needs attention."/>
-                            </StackPanel>
-                        </Border>
+                        <StackPanel Style="{StaticResource SectionBlock}">
+                            <TextBlock Text="How windows are identified" Style="{StaticResource SectionTitle}"/>
+                            <TextBlock Style="{StaticResource BodyText}" Text="WindowAnchor combines executable or package identity, window class, document/folder/browser evidence, title similarity, process evidence, and weak geometry context. It assigns one live window to at most one saved entry. Low-confidence or tied candidates are shown for selection instead of being guessed."/>
+                        </StackPanel>
+                        <Border Style="{StaticResource SectionDivider}"/>
+                        <StackPanel Style="{StaticResource SectionBlock}">
+                            <TextBlock Text="Remembered choices" Style="{StaticResource SectionTitle}"/>
+                            <TextBlock Style="{StaticResource BodyText}" Text="A remembered ambiguity choice is scoped to a stable workspace and entry ID and stores composite application identity—not a temporary process ID or window handle. Clear remembered choices from Settings whenever an application's windows change purpose."/>
+                        </StackPanel>
+                        <Border Style="{StaticResource SectionDivider}"/>
+                        <StackPanel Style="{StaticResource SectionBlock}">
+                            <TextBlock Text="Updates and changing monitors" Style="{StaticResource SectionTitle}"/>
+                            <TextBlock Style="{StaticResource BodyText}" Text="Store applications use stable package activation identities. Recognized Squirrel applications with versioned app-* folders can resolve to the newest installed executable. When the saved monitor is unavailable, semantic or normalized layout is mapped deterministically onto a visible monitor and may be clamped to its work area."/>
+                        </StackPanel>
+                        <Border Style="{StaticResource SectionDivider}"/>
+                        <StackPanel Style="{StaticResource SectionBlock}">
+                            <TextBlock Text="Local data and diagnostics" Style="{StaticResource SectionTitle}"/>
+                            <TextBlock Style="{StaticResource BodyText}" Text="Workspaces, settings, learned matches, and checkpoints are stored locally in versioned JSON. Diagnostic output uses structured sensitivity labels and redaction. WindowAnchor does not store screenshots, browser page contents, cookies, credentials, or runtime HWND/PID values as learned identity."/>
+                        </StackPanel>
+                        <Border Style="{StaticResource SectionDivider}"/>
+                        <StackPanel Style="{StaticResource SectionBlock}">
+                            <TextBlock Text="Important limits" Style="{StaticResource SectionTitle}"/>
+                            <TextBlock Style="{StaticResource BodyText}" Text="WindowAnchor cannot guarantee that another application has saved its documents, that every app supports multiple instances, or that an app will accept a requested close or position. Review destructive plans, save important work first, and use the progress and result details when an entry needs attention."/>
+                        </StackPanel>
                     </StackPanel>
                 </ScrollViewer>
             </TabItem>

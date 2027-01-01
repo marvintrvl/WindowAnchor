@@ -1,5 +1,4 @@
 using System;
-using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -9,6 +8,7 @@ using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using Wpf.Ui.Appearance;
 using Wpf.Ui.Controls;
 using WindowAnchor.Models;
 using WindowAnchor.Services;
@@ -70,6 +70,20 @@ public partial class SettingsWindow : FluentWindow
 
             Refresh();
         };
+    }
+
+    private void OnNavSelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (SectionWorkspaces is null || SectionRestore is null || SectionBrowsers is null || SectionSystem is null)
+            return;
+        if (NavList.SelectedItem is not ListBoxItem { Tag: string tag })
+            return;
+
+        SectionWorkspaces.Visibility = tag == "Workspaces" ? Visibility.Visible : Visibility.Collapsed;
+        SectionRestore.Visibility = tag == "Restore" ? Visibility.Visible : Visibility.Collapsed;
+        SectionBrowsers.Visibility = tag == "Browsers" ? Visibility.Visible : Visibility.Collapsed;
+        SectionSystem.Visibility = tag == "System" ? Visibility.Visible : Visibility.Collapsed;
+        ContentScrollViewer?.ScrollToTop();
     }
 
     private void OnOpenHelpClick(object sender, RoutedEventArgs e) => _showHelp();
@@ -189,12 +203,10 @@ public partial class SettingsWindow : FluentWindow
         PersistentApplicationIdentity[] configured = (_settingsService.Settings.PersistentApplications ?? [])
             .OrderBy(PersistentApplicationLabel, StringComparer.OrdinalIgnoreCase)
             .ToArray();
-        PersistentApplicationCandidate[] liveCandidates = _workspaceService
-            .GetOpenPersistentApplicationCandidates()
-            .ToArray();
-        var livePaths = liveCandidates.ToDictionary(
-            candidate => candidate.Identity,
-            candidate => candidate.ExecutablePath);
+        var livePaths = configured.Length > 0
+            ? _workspaceService.GetOpenPersistentApplicationCandidates()
+                .ToDictionary(candidate => candidate.Identity, candidate => candidate.ExecutablePath)
+            : new Dictionary<PersistentApplicationIdentity, string>();
         int count = configured.Length;
         PersistentApplicationSummaryText.Text = count == 0
             ? "No apps are globally preserved. Exact Switch will only keep destination and per-entry protected windows."

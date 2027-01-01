@@ -23,15 +23,37 @@ internal static class RestoreApprovalProjector
             .Concat(disabledEntryIndexes)
             .Where(index => index >= 0 && index < preview.Entries.Count)
             .ToHashSet();
-        bool disabledOrdinaryBrowser = preview.Entries.Any(entry =>
-            disabled.Contains(entry.EntryIndex) &&
-            !entry.SavedIdentity.IsWebApp &&
-            !entry.SavedIdentity.IsDedicatedBrowserWindow &&
-            !string.IsNullOrWhiteSpace(entry.SavedIdentity.BrowserFamily));
+        HashSet<string> disabledBrowserFamilies = preview.Entries
+            .Where(entry => disabled.Contains(entry.EntryIndex) &&
+                !entry.SavedIdentity.IsWebApp &&
+                !entry.SavedIdentity.IsDedicatedBrowserWindow &&
+                !string.IsNullOrWhiteSpace(entry.SavedIdentity.BrowserFamily))
+            .Select(entry => NormalizeBrowserFamily(entry.SavedIdentity.BrowserFamily))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        bool hasDisabledOrdinaryBrowser = disabledBrowserFamilies.Count > 0;
+        RestoreBrowserSession[] remainingBrowserSessions = hasDisabledOrdinaryBrowser
+            ? preview.BrowserSessions
+                .Where(session => !disabledBrowserFamilies.Contains(
+                    NormalizeBrowserFamily(session.Browser)))
+                .ToArray()
+            : preview.BrowserSessions.ToArray();
+        bool suppressGlobalBrowserSession = hasDisabledOrdinaryBrowser &&
+            remainingBrowserSessions.Length == 0;
+        HashSet<int> directFallbackEntryIndexes = hasDisabledOrdinaryBrowser
+            ? preview.Entries
+                .Where(entry => !disabled.Contains(entry.EntryIndex) &&
+                    !entry.SavedIdentity.IsWebApp &&
+                    !entry.SavedIdentity.IsDedicatedBrowserWindow &&
+                    disabledBrowserFamilies.Contains(
+                        NormalizeBrowserFamily(entry.SavedIdentity.BrowserFamily)))
+                .Select(entry => entry.EntryIndex)
+                .ToHashSet()
+            : new HashSet<int>();
 
         RestoreAction AdaptAction(RestoreAction action) =>
-            disabledOrdinaryBrowser &&
-            action.Condition == RestoreActionCondition.BrowserSessionUnavailable
+            action.Condition == RestoreActionCondition.BrowserSessionUnavailable &&
+            (suppressGlobalBrowserSession ||
+             (action.EntryIndex is int entryIndex && directFallbackEntryIndexes.Contains(entryIndex)))
                 ? action with
                 {
                     Condition = RestoreActionCondition.Always,
@@ -67,7 +89,7 @@ internal static class RestoreApprovalProjector
             RestorePlanEntryOutcome.Blocked));
         RestoreAction[] actions = preview.Actions
             .Where(action => action.EntryIndex is not int index || !disabled.Contains(index))
-            .Where(action => !disabledOrdinaryBrowser ||
+            .Where(action => !suppressGlobalBrowserSession ||
                 action.Kind != RestoreActionKind.RestoreBrowserSession)
             .Where(action => hasApprovedEntry ||
                 action.Kind != RestoreActionKind.MinimizeOtherWindows)
@@ -96,14 +118,18 @@ internal static class RestoreApprovalProjector
         {
             DisabledEntryIndexes = disabled,
             ProtectedWindowHandles = protectedHandles,
-            BrowserSessions = disabledOrdinaryBrowser
-                ? Array.Empty<RestoreBrowserSession>()
-                : preview.BrowserSessions.ToArray(),
+            BrowserSessions = remainingBrowserSessions,
             Entries = entries,
             Actions = actions,
             Warnings = approvedWarnings,
             BlockingErrors = approvedErrors
         };
+    }
+
+    private static string NormalizeBrowserFamily(string? name)
+    {
+        string normalized = ProcessIdentityNormalizer.Normalize(name);
+        return normalized == "edge" ? "msedge" : normalized;
     }
 
     /// <summary>

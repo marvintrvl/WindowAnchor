@@ -45,6 +45,9 @@ internal static class RestorePlannerPolicies
                 if (string.Equals(expectedPath, observedPath, StringComparison.OrdinalIgnoreCase))
                     return true;
 
+                if (VersionedExecutableResolver.AreVersionSiblings(expectedPath, observedPath))
+                    return true;
+
                 string expectedFamily = WindowIdentityExtractor.PackageFamilyFromWindowsAppsPath(expectedPath);
                 string observedFamily = WindowIdentityExtractor.PackageFamilyFromWindowsAppsPath(observedPath);
                 return expectedFamily.Length > 0 &&

@@ -194,9 +194,11 @@ internal sealed class RestoreReadinessPhase
                     {
                         RestoreTargetPlacement placement =
                             item.Action.TargetPlacement ?? state.PlanEntry.TargetPlacement;
-                        _windowMutation.RestoreSingleWindow(
+                        _windowMutation.TryRestoreSingleWindow(
                             selected.Hwnd,
-                            RestoreExecutionSupport.ToWindowRecord(placement));
+                            RestoreExecutionSupport.ToWindowRecord(placement),
+                            out bool accessDenied);
+                        state.PlacementAccessDenied |= accessDenied;
                         context.AssignedHwnds.Add(selected.Hwnd);
                         state.Status = RestoreExecutionEntryStatus.Restored;
                         state.AssignedWindowHandle = selected.Hwnd.ToInt64();

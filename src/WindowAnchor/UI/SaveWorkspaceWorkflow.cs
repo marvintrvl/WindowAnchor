@@ -40,24 +40,14 @@ internal sealed class SaveWorkspaceWorkflow
 
     internal async Task<SaveWorkspaceWorkflowResult> RunAsync(Window? owner = null)
     {
-        List<(MonitorInfo Monitor, List<WindowRecord> Windows)> windowPreview;
-        IReadOnlyList<VirtualDesktopInfo> desktops = [];
-        try
-        {
-            (windowPreview, desktops) = await Task.Run(() =>
-                (_workspaceService.GetWindowPreviewForDialog(), VirtualDesktopCatalog.Read()));
-        }
-        catch (Exception ex)
-        {
-            AppLogger.Warn(
-                "workspace.preview_enumeration_failed",
-                "Could not enumerate windows for the save dialog",
-                ex,
-                LogField.Public("errorCategory", "window_enumeration"));
-            windowPreview = [];
-        }
+        SaveWorkspaceRefreshSnapshot initial = await LoadPreviewAsync();
 
-        var dialog = new SaveWorkspaceDialog(windowPreview, _settingsService, desktops);
+        var dialog = new SaveWorkspaceDialog(
+            initial.WindowData,
+            _settingsService,
+            initial.Desktops,
+            initial.ExplorerTabCaptureWarning,
+            LoadPreviewAsync);
         if (owner != null)
             dialog.Owner = owner;
         if (dialog.ShowDialog() != true)
@@ -131,7 +121,31 @@ internal sealed class SaveWorkspaceWorkflow
         {
             if (owner != null && ownerWasEnabled.HasValue)
                 owner.IsEnabled = ownerWasEnabled.Value;
-            progressWindow?.Close();
+            progressWindow?.CompleteAndClose();
+        }
+    }
+
+    private async Task<SaveWorkspaceRefreshSnapshot> LoadPreviewAsync()
+    {
+        try
+        {
+            return await Task.Run(() =>
+            {
+                List<(MonitorInfo Monitor, List<WindowRecord> Windows)> windows =
+                    _workspaceService.GetWindowPreviewForDialog();
+                IReadOnlyList<VirtualDesktopInfo> desktops = VirtualDesktopCatalog.Read();
+                bool explorerWarning = _workspaceService.LastExplorerTabCaptureFailed;
+                return new SaveWorkspaceRefreshSnapshot(windows, desktops, explorerWarning);
+            });
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn(
+                "workspace.preview_enumeration_failed",
+                "Could not enumerate windows for the save dialog",
+                ex,
+                LogField.Public("errorCategory", "window_enumeration"));
+            return new SaveWorkspaceRefreshSnapshot([], [], ExplorerTabCaptureWarning: false);
         }
     }
 }

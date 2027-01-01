@@ -1117,6 +1117,22 @@ public class WorkspaceServiceTests
         Assert.True(selected.IsLearnedHintMatch);
     }
 
+    [Fact]
+    public void Workspace_order_policy_keeps_preferred_ids_then_appends_newest_unlisted()
+    {
+        WorkspaceSnapshot older = new() { WorkspaceId = "older", Name = "older", SavedAt = DateTimeOffset.UtcNow.AddMinutes(-10).UtcDateTime };
+        WorkspaceSnapshot preferred = new() { WorkspaceId = "preferred", Name = "preferred", SavedAt = DateTimeOffset.UtcNow.AddMinutes(-20).UtcDateTime };
+        WorkspaceSnapshot newest = new() { WorkspaceId = "newest", Name = "newest", SavedAt = DateTimeOffset.UtcNow.UtcDateTime };
+
+        List<WorkspaceSnapshot> ordered = WorkspaceOrderPolicy.Order(
+            [older, preferred, newest],
+            [preferred.WorkspaceId]);
+
+        Assert.Equal(
+            [preferred.WorkspaceId, newest.WorkspaceId, older.WorkspaceId],
+            ordered.Select(workspace => workspace.WorkspaceId));
+    }
+
     private static WorkspaceService CreateService(
         TestDirectory directory,
         IWindowInventory inventory,

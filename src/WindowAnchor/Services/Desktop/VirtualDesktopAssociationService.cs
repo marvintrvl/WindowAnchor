@@ -317,9 +317,10 @@ public sealed class VirtualDesktopAssociationService : IVirtualDesktopAssociatio
         if (hWnd == IntPtr.Zero)
             return new VirtualDesktopCaptureResult(VirtualDesktopAssociationStatus.Rejected);
 
+        IVirtualDesktopManager? manager = null;
         try
         {
-            IVirtualDesktopManager manager = CreateManager();
+            manager = CreateManager();
             int idResult = manager.GetWindowDesktopId(hWnd, out Guid desktopId);
             int currentResult = manager.IsWindowOnCurrentVirtualDesktop(
                 hWnd,
@@ -334,6 +335,11 @@ public sealed class VirtualDesktopAssociationService : IVirtualDesktopAssociatio
         catch (COMException) { return new VirtualDesktopCaptureResult(VirtualDesktopAssociationStatus.Unavailable); }
         catch (PlatformNotSupportedException) { return new VirtualDesktopCaptureResult(VirtualDesktopAssociationStatus.Unsupported); }
         catch (InvalidCastException) { return new VirtualDesktopCaptureResult(VirtualDesktopAssociationStatus.Unavailable); }
+        finally
+        {
+            if (manager is not null && Marshal.IsComObject(manager))
+                Marshal.ReleaseComObject(manager);
+        }
     }
 
     public VirtualDesktopMoveResult TryMoveWindowToDesktop(IntPtr hWnd, Guid desktopId)
@@ -352,9 +358,11 @@ public sealed class VirtualDesktopAssociationService : IVirtualDesktopAssociatio
             privateFailure = privateResult;
         }
 
+        IVirtualDesktopManager? manager = null;
         try
         {
-            int hr = CreateManager().MoveWindowToDesktop(hWnd, ref desktopId);
+            manager = CreateManager();
+            int hr = manager.MoveWindowToDesktop(hWnd, ref desktopId);
             return hr >= 0
                 ? new VirtualDesktopMoveResult(VirtualDesktopAssociationStatus.Available)
                 : privateFailure ?? new VirtualDesktopMoveResult(
@@ -378,6 +386,11 @@ public sealed class VirtualDesktopAssociationService : IVirtualDesktopAssociatio
             return privateFailure ?? new VirtualDesktopMoveResult(
                 VirtualDesktopAssociationStatus.Unavailable,
                 ex.Message);
+        }
+        finally
+        {
+            if (manager is not null && Marshal.IsComObject(manager))
+                Marshal.ReleaseComObject(manager);
         }
     }
 

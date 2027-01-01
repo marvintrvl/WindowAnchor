@@ -21,12 +21,21 @@ public static class NativeMessagingHost
         Stream input = Console.OpenStandardInput();
         Stream output = Console.OpenStandardOutput();
 #pragma warning restore CA2000
-        _ = Task.Run(() => PipeServerLoop(output, pipeName));
-        while (true)
+        using var shutdown = new CancellationTokenSource();
+        Task pipeLoop = Task.Run(() => PipeServerLoop(output, pipeName, shutdown.Token));
+        try
         {
-            using JsonDocument? request = NativeMessagingFraming.ReadMessage(input);
-            if (request == null) return;
-            HandleBrowserMessage(request, output);
+            while (true)
+            {
+                using JsonDocument? request = NativeMessagingFraming.ReadMessage(input);
+                if (request == null) return;
+                HandleBrowserMessage(request, output);
+            }
+        }
+        finally
+        {
+            shutdown.Cancel();
+            try { pipeLoop.Wait(TimeSpan.FromSeconds(1)); } catch { }
         }
     }
 
@@ -57,16 +66,25 @@ public static class NativeMessagingHost
             });
     }
 
-    private static async Task PipeServerLoop(Stream output, string pipeName)
+    internal static async Task PipeServerLoop(
+        Stream output,
+        string pipeName,
+        CancellationToken cancellationToken = default,
+        TimeSpan? initialRetryDelay = null,
+        TimeSpan? maxRetryDelay = null)
     {
-        while (true)
+        TimeSpan baseDelay = initialRetryDelay ?? TimeSpan.FromMilliseconds(250);
+        TimeSpan maxDelay = maxRetryDelay ?? TimeSpan.FromSeconds(5);
+        TimeSpan retryDelay = baseDelay;
+        while (!cancellationToken.IsCancellationRequested)
         {
             try
             {
                 using var server = new NamedPipeServerStream(
                     pipeName, PipeDirection.InOut, 1,
                     PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
-                await server.WaitForConnectionAsync().ConfigureAwait(false);
+                await server.WaitForConnectionAsync(cancellationToken).ConfigureAwait(false);
+                retryDelay = baseDelay;
 #pragma warning disable CA2000 // Both wrappers are disposed by using declarations; the pipe owns the stream.
                 using var reader = new StreamReader(
                     server,
@@ -83,7 +101,7 @@ public static class NativeMessagingHost
                     AutoFlush = true
                 };
 #pragma warning restore CA2000
-                string? line = await reader.ReadLineAsync().ConfigureAwait(false);
+                string? line = await reader.ReadLineAsync(cancellationToken).ConfigureAwait(false);
                 if (string.IsNullOrWhiteSpace(line)) continue;
 
                 using var request = JsonDocument.Parse(line);
@@ -92,7 +110,8 @@ public static class NativeMessagingHost
                 Pending[requestId] = waiter;
                 WriteMessage(output, request.RootElement.GetRawText());
 
-                using var timeout = new CancellationTokenSource(5000);
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                timeout.CancelAfter(5000);
                 try
                 {
                     using JsonDocument response = await waiter.Task.WaitAsync(timeout.Token).ConfigureAwait(false);
@@ -104,6 +123,10 @@ public static class NativeMessagingHost
                     await writer.WriteLineAsync("{\"ok\":false,\"error\":\"Browser extension timed out.\"}").ConfigureAwait(false);
                 }
             }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                return;
+            }
             catch (Exception ex)
             {
                 AppLogger.Debug(
@@ -111,6 +134,16 @@ public static class NativeMessagingHost
                     "A native-messaging pipe request failed",
                     ex,
                     LogField.Public("errorCategory", "native_messaging_pipe"));
+                try
+                {
+                    await Task.Delay(retryDelay, cancellationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    return;
+                }
+                retryDelay = TimeSpan.FromMilliseconds(
+                    Math.Min(retryDelay.TotalMilliseconds * 2, maxDelay.TotalMilliseconds));
             }
         }
     }

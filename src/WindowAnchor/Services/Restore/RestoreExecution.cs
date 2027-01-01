@@ -56,7 +56,9 @@ public enum RestoreProgressStage
     MovingVirtualDesktops,
     VerifyingPlacements,
     ObservingAndPlanning,
-    PreparingPreview
+    PreparingPreview,
+    RestoringBrowserSession,
+    RestoringExistingWindows
 }
 
 /// <summary>
@@ -340,6 +342,9 @@ public sealed class FileSystemRestoreResourceBoundary : IRestoreResourceBoundary
         {
             if (ExplorerFolderAdapter.GetNewWindowLocation(action) is { } explorerLocation)
                 return ValidateExplorerLocation(explorerLocation);
+
+            if (!string.IsNullOrWhiteSpace(action.ResourcePath))
+                return ValidateTarget(action.ResourcePath);
 
             string argumentTarget = action.Arguments.Trim().Trim('"');
             if (!string.IsNullOrWhiteSpace(argumentTarget))

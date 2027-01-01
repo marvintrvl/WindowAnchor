@@ -132,17 +132,30 @@ public sealed class RestoreExecutor
         using (context.Timing.Measure(RestoreProgressStage.MovingVirtualDesktops))
             _browserAndLaunch.EnsureVirtualDesktopTopology(context, progress);
 
-        using (context.Timing.Measure(RestoreProgressStage.CapturingBrowserSession))
+        bool browserComplete;
+        using (context.Timing.Measure(RestoreProgressStage.RestoringBrowserSession))
         {
-            await _browserAndLaunch.RestoreBrowserSessionsAsync(
+            browserComplete = await _browserAndLaunch.RestoreBrowserSessionsAsync(
                 context,
                 cancellationToken,
                 progress).ConfigureAwait(false);
         }
+        if (!browserComplete)
+        {
+            RestoreExecutionSupport.MarkRemaining(
+                context.IndexedActions,
+                context.Results,
+                RestoreExecutionActionStatus.Cancelled,
+                "Cancellation interrupted browser-session restoration.");
+            return RestoreResultAggregator.Complete(
+                context,
+                RestoreExecutionStatus.Cancelled,
+                wasCancelled: true);
+        }
 
         // Preserve the established cancellation boundary: already-running windows are reconciled
         // before cancellation prevents launch and readiness work.
-        using (context.Timing.Measure(RestoreProgressStage.LaunchingApplications))
+        using (context.Timing.Measure(RestoreProgressStage.RestoringExistingWindows))
             _browserAndLaunch.RestoreExistingWindows(context);
 
         if (cancellationToken.IsCancellationRequested)
@@ -203,8 +216,24 @@ public sealed class RestoreExecutor
                 wasCancelled: true);
         }
 
+        bool virtualDesktopsComplete;
         using (context.Timing.Measure(RestoreProgressStage.MovingVirtualDesktops))
-            _browserAndLaunch.MoveWindowsToVirtualDesktops(context, progress);
+            virtualDesktopsComplete = _browserAndLaunch.MoveWindowsToVirtualDesktops(
+                context,
+                cancellationToken,
+                progress);
+        if (!virtualDesktopsComplete)
+        {
+            RestoreExecutionSupport.MarkRemaining(
+                context.IndexedActions,
+                context.Results,
+                RestoreExecutionActionStatus.Cancelled,
+                "Cancellation interrupted virtual-desktop placement.");
+            return RestoreResultAggregator.Complete(
+                context,
+                RestoreExecutionStatus.Cancelled,
+                wasCancelled: true);
+        }
 
 
         bool explorerTabsComplete;

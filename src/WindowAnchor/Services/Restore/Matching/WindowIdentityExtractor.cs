@@ -77,7 +77,8 @@ public static partial class WindowIdentityExtractor
             ShowCmd = record.ShowCmd,
             Title = record.TitleSnippet ?? "",
             IsWebApp = WebAppService.LooksLikeWebAppAumid(aumid),
-            IsDedicatedBrowserWindow = !string.IsNullOrWhiteSpace(record.BrowserUrl)
+            IsDedicatedBrowserWindow = !string.IsNullOrWhiteSpace(record.BrowserUrl),
+            VirtualDesktopId = record.VirtualDesktopId ?? ""
         };
     }
 
@@ -152,7 +153,7 @@ public static partial class WindowIdentityExtractor
         values.FirstOrDefault(value => !string.IsNullOrWhiteSpace(value)) ?? "";
 
     private static string BrowserFamily(string? processName) =>
-        WebAppService.IsChromiumBrowser(processName ?? "")
+        RestorePlannerPolicies.IsBrowserProcess(processName)
             ? ProcessIdentityNormalizer.Normalize(processName)
             : "";
 

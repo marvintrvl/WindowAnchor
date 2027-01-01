@@ -31,6 +31,9 @@ internal sealed class DedicatedBrowserWindowAdapter : IAppAdapter
     public SavedWindowIdentity EnrichIdentity(WorkspaceEntry entry, SavedWindowIdentity identity) =>
         identity with { AppAdapterIdentity = Name };
 
+    public bool SupportsFreshLaunch(WorkspaceEntry entry) =>
+        entry.IsDedicatedBrowserWindow && !string.IsNullOrWhiteSpace(entry.BrowserUrl);
+
     public bool TryPlanLaunch(AppAdapterLaunchContext context, out RestoreLaunchDecision decision)
     {
         WorkspaceEntry entry = context.Entry;

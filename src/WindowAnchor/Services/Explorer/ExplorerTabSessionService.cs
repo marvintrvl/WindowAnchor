@@ -26,6 +26,7 @@ internal sealed record ExplorerTabObservation(
 internal interface IExplorerTabSessionCapture
 {
     IReadOnlyDictionary<IntPtr, ExplorerWindowSession> CaptureOpenWindows(bool useTabStripOrder = true);
+    bool LastCaptureFailed => false;
 }
 
 public interface IExplorerTabSessionRestorer
@@ -92,6 +93,9 @@ internal sealed class ExplorerTabSessionService : IExplorerTabSessionCapture, IE
     private static readonly Guid ShellBrowserInterface = typeof(IComShellBrowser).GUID;
     private static readonly TimeSpan TabCreationTimeout = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan NavigationTimeout = TimeSpan.FromSeconds(5);
+    private static bool _lastCaptureFailed;
+
+    public bool LastCaptureFailed => Volatile.Read(ref _lastCaptureFailed);
 
     public IReadOnlyDictionary<IntPtr, ExplorerWindowSession> CaptureOpenWindows(bool useTabStripOrder = true) =>
         ExplorerTabSessionSnapshotBuilder.Build(CaptureOpenTabs(useTabStripOrder));
@@ -108,6 +112,7 @@ internal sealed class ExplorerTabSessionService : IExplorerTabSessionCapture, IE
 
     private static IReadOnlyList<ExplorerTabObservation> CaptureOpenTabsCore(bool useTabStripOrder)
     {
+        Volatile.Write(ref _lastCaptureFailed, false);
         var observations = new List<ExplorerTabObservation>();
         object? shell = null;
         object? windows = null;
@@ -164,6 +169,7 @@ internal sealed class ExplorerTabSessionService : IExplorerTabSessionCapture, IE
         }
         catch (Exception ex)
         {
+            Volatile.Write(ref _lastCaptureFailed, true);
             AppLogger.Warn(
                 "explorer.tabs_capture_failed",
                 "File Explorer tab capture was unavailable",

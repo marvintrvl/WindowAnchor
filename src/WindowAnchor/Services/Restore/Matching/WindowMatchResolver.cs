@@ -196,7 +196,17 @@ internal static class WindowMatchResolver
                 "The running version belongs to the same updated application installation.");
         }
 
-        string documentStem = SafeFileStem(saved.LaunchTargetPath);
+        if (FolderExact(saved, live))
+        {
+            Add(evidence, WindowMatchEvidenceKind.FolderPathExact, true, 9500,
+                "Folder identities match exactly.");
+            return Candidate(saved, live, true, 9500, WindowMatchConfidence.Exact, evidence, null);
+        }
+
+        bool folderPathsConflict = !string.IsNullOrWhiteSpace(saved.FolderPath) &&
+            !string.IsNullOrWhiteSpace(live.FolderPath);
+
+        string documentStem = folderPathsConflict ? "" : SafeFileStem(saved.LaunchTargetPath);
         if (!string.IsNullOrWhiteSpace(documentStem) &&
             live.Title.Contains(documentStem, StringComparison.OrdinalIgnoreCase))
         {
@@ -322,7 +332,8 @@ internal static class WindowMatchResolver
 
     private static bool FolderExact(SavedWindowIdentity saved, LiveWindowIdentity live) =>
         !string.IsNullOrWhiteSpace(saved.FolderPath) &&
-        string.Equals(saved.FolderPath, live.FolderPath, StringComparison.OrdinalIgnoreCase);
+        !string.IsNullOrWhiteSpace(live.FolderPath) &&
+        ExplorerTabSessionService.LocationsEqual(saved.FolderPath, live.FolderPath);
 
     private static bool MonitorExact(SavedWindowIdentity saved, LiveWindowIdentity live) =>
         !string.IsNullOrWhiteSpace(saved.SavedMonitorId) &&

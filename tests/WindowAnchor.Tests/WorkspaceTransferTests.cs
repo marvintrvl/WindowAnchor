@@ -4,7 +4,7 @@ using WindowAnchor.Services;
 
 namespace WindowAnchor.Tests;
 
-public class WorkspaceTransferAndSyncTests
+public class WorkspaceTransferTests
 {
     [Fact]
     public void Portable_export_redacts_machine_metadata_from_entries_and_layout_variants()
@@ -258,37 +258,6 @@ public class WorkspaceTransferAndSyncTests
 
         Assert.Throws<JsonException>(() => new WorkspaceTransferService(storage).Import(source));
         Assert.Equal("Healthy", Assert.Single(storage.LoadAllWorkspaces()).Name);
-    }
-
-    [Fact]
-    public async Task Folder_provider_round_trips_content_and_computes_a_stable_revision()
-    {
-        using var directory = new TestDirectory();
-        var provider = new FolderSyncProvider(Path.Combine(directory.Path, "sync"));
-        string workspaceId = Guid.NewGuid().ToString("D");
-
-        await provider.PutAsync(new SyncRevision(workspaceId, "ignored-at-transport", "{\"schemaVersion\":1}"));
-        SyncRevision loaded = Assert.Single(await provider.ListAsync());
-
-        Assert.Equal(workspaceId, loaded.WorkspaceId);
-        Assert.Equal("{\"schemaVersion\":1}", loaded.Content);
-        Assert.Equal(64, loaded.Revision.Length);
-    }
-
-    [Fact]
-    public async Task Folder_provider_atomic_failure_preserves_the_previous_revision()
-    {
-        using var directory = new TestDirectory();
-        string syncDirectory = Path.Combine(directory.Path, "sync");
-        string workspaceId = Guid.NewGuid().ToString("D");
-        var healthy = new FolderSyncProvider(syncDirectory);
-        await healthy.PutAsync(new SyncRevision(workspaceId, "first", "original"));
-        var failing = new FolderSyncProvider(syncDirectory, new ThrowingAtomicFileWriter());
-
-        await Assert.ThrowsAsync<IOException>(() => failing.PutAsync(
-            new SyncRevision(workspaceId, "second", "replacement")));
-
-        Assert.Equal("original", Assert.Single(await healthy.ListAsync()).Content);
     }
 
     private static WorkspaceSnapshot Workspace(string name) => new()

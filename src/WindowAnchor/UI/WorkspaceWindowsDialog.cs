@@ -11,15 +11,23 @@ namespace WindowAnchor.UI;
 /// <summary>Dialog to view and remove individual windows in a saved workspace.</summary>
 internal sealed class WorkspaceWindowsDialog : Wpf.Ui.Controls.FluentWindow
 {
-    private static readonly IReadOnlyList<RestoreModeOption> RestoreModes =
+    private static readonly IReadOnlyList<RestoreModeOption> CoreRestoreModes =
     [
         new(RestoreModeKind.Resume, "Resume"),
-        new(RestoreModeKind.Repair, "Repair"),
         new(RestoreModeKind.MoveExisting, "Move existing"),
-        new(RestoreModeKind.LaunchFresh, "Launch fresh"),
-        new(RestoreModeKind.ExactSwitch, "Exact switch"),
-        new(RestoreModeKind.PreviewOnly, "Preview only")
+        new(RestoreModeKind.ExactSwitch, "Exact switch")
     ];
+
+    private static IReadOnlyList<RestoreModeOption> BuildRestoreModeOptions(RestoreModeKind current) =>
+        CoreRestoreModes.Any(option => option.Value == current)
+            ? CoreRestoreModes
+            : CoreRestoreModes.Append(new(current, current switch
+            {
+                RestoreModeKind.Repair => "Repair (legacy)",
+                RestoreModeKind.LaunchFresh => "Launch fresh (legacy)",
+                RestoreModeKind.PreviewOnly => "Preview only (legacy)",
+                _ => current.ToString()
+            })).ToArray();
 
     private static readonly IReadOnlyList<EntryPolicyOption> EntryPolicies =
     [
@@ -85,7 +93,7 @@ internal sealed class WorkspaceWindowsDialog : Wpf.Ui.Controls.FluentWindow
         modeGrid.Children.Add(modeText);
         var modePicker = new ComboBox
         {
-            ItemsSource = RestoreModes,
+            ItemsSource = BuildRestoreModeOptions(snapshot.DefaultRestoreMode),
             DisplayMemberPath = nameof(RestoreModeOption.Label),
             SelectedValuePath = nameof(RestoreModeOption.Value),
             SelectedValue = snapshot.DefaultRestoreMode,

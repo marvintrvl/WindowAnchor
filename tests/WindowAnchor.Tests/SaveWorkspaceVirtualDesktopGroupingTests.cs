@@ -31,6 +31,8 @@ public class SaveWorkspaceVirtualDesktopGroupingTests
         Assert.Equal(3, groups.Count);
         Assert.Contains("Desktop 2  ·  No capturable windows", groups[1].GroupHeader);
         Assert.Empty(groups[1].Windows);
+        Assert.True(groups[1].IsEmpty);
+        Assert.False(groups[0].IsEmpty);
         Assert.Same(unknown, Assert.Single(groups[2].Windows).Record);
     }
 

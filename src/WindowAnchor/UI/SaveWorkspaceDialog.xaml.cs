@@ -3,17 +3,24 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.Linq;
 using System.Runtime.CompilerServices;
+using System.Threading.Tasks;
 using System.Windows;
+using Wpf.Ui.Appearance;
 using Wpf.Ui.Controls;
 using WindowAnchor.Models;
 
 namespace WindowAnchor.UI;
 
+internal sealed record SaveWorkspaceRefreshSnapshot(
+    List<(MonitorInfo Monitor, List<WindowRecord> Windows)> WindowData,
+    IReadOnlyList<Services.VirtualDesktopInfo> Desktops,
+    bool ExplorerTabCaptureWarning);
+
 public partial class SaveWorkspaceDialog : FluentWindow
 {
     // ── Public results (read after DialogResult = true) ───────────────────
-    public string WorkspaceName  => WorkspaceNameInput.Text.Trim();
-    public bool   SaveFiles      => SaveFilesCheckBox.IsChecked == true;
+    public string WorkspaceName => WorkspaceNameInput.Text.Trim();
+    public bool SaveFiles => SaveFilesCheckBox.IsChecked == true;
 
     /// <summary>
     /// Returns the list of <see cref="WindowRecord"/>s the user checked.
@@ -36,13 +43,13 @@ public partial class SaveWorkspaceDialog : FluentWindow
     };
 
     /// <summary>Title substrings that indicate a private / incognito window.</summary>
-    private static readonly string[] PrivateTitlePatterns = new[]
-    {
+    private static readonly string[] PrivateTitlePatterns =
+    [
         "InPrivate",          // Edge
         "Incognito",          // Chrome / Brave
         "Private Browsing",   // Firefox
         "Private Window",     // Opera
-    };
+    ];
 
     // ── View-models ───────────────────────────────────────────────────────
 
@@ -50,13 +57,14 @@ public partial class SaveWorkspaceDialog : FluentWindow
     {
         public string GroupHeader { get; init; } = "";
         public List<WindowCheckItem> Windows { get; init; } = new();
+        public bool IsEmpty => Windows.Count == 0;
     }
 
     public sealed class WindowCheckItem : INotifyPropertyChanged
     {
-        public WindowRecord Record       { get; init; } = null!;
-        public string       DisplayName  { get; init; } = "";
-        public string       TitleSnippet { get; init; } = "";
+        public WindowRecord Record { get; init; } = null!;
+        public string DisplayName { get; init; } = "";
+        public string TitleSnippet { get; init; } = "";
         public bool IsTerminal => Record.ProcessName.Equals("windowsterminal", StringComparison.OrdinalIgnoreCase);
         public string TerminalSummary => IsTerminal
             ? $"{Record.TerminalTabs.Count} detected tab(s) · configure profiles and directories"
@@ -75,8 +83,10 @@ public partial class SaveWorkspaceDialog : FluentWindow
     }
 
     private readonly List<MonitorWindowGroup> _monitorGroups = new();
+    private readonly Services.SettingsService? _settingsService;
+    private readonly Func<Task<SaveWorkspaceRefreshSnapshot>>? _refreshCallback;
 
-    // ── Constructor ───────────────────────────────────────────────────────
+    // ── Constructors ──────────────────────────────────────────────────────
 
     /// <param name="windowData">
     ///   Monitor + windows data returned by
@@ -89,8 +99,28 @@ public partial class SaveWorkspaceDialog : FluentWindow
         List<(MonitorInfo Monitor, List<WindowRecord> Windows)> windowData,
         Services.SettingsService? settingsService = null,
         IReadOnlyList<Services.VirtualDesktopInfo>? desktops = null)
+        : this(windowData, settingsService, desktops, explorerTabCaptureWarning: false, refreshCallback: null)
+    {
+    }
+
+    internal SaveWorkspaceDialog(
+        List<(MonitorInfo Monitor, List<WindowRecord> Windows)> windowData,
+        Services.SettingsService? settingsService,
+        IReadOnlyList<Services.VirtualDesktopInfo>? desktops,
+        bool explorerTabCaptureWarning,
+        Func<Task<SaveWorkspaceRefreshSnapshot>>? refreshCallback)
     {
         InitializeComponent();
+
+        _settingsService = settingsService;
+        _refreshCallback = refreshCallback;
+
+        if (refreshCallback is not null)
+            RefreshWindowsButton.Visibility = Visibility.Visible;
+
+        ExplorerTabWarningBanner.Visibility = explorerTabCaptureWarning
+            ? Visibility.Visible
+            : Visibility.Collapsed;
 
         _monitorGroups.AddRange(BuildGroups(windowData, settingsService, desktops));
 
@@ -222,12 +252,10 @@ public partial class SaveWorkspaceDialog : FluentWindow
 
     private static bool ShouldAutoExclude(WindowRecord w)
     {
-        // Password managers
         if (AutoExcludeProcesses.Contains(w.ProcessName))
             return true;
 
-        // Incognito / private browser windows
-        foreach (var pattern in PrivateTitlePatterns)
+        foreach (string pattern in PrivateTitlePatterns)
         {
             if (w.TitleSnippet.Contains(pattern, StringComparison.OrdinalIgnoreCase))
                 return true;
@@ -238,7 +266,47 @@ public partial class SaveWorkspaceDialog : FluentWindow
 
     // ── Button handlers ───────────────────────────────────────────────────
 
-    private void OnSave(object sender, RoutedEventArgs e)   => TryCommit();
+    private async void OnRefreshWindows(object sender, RoutedEventArgs e)
+    {
+        if (_refreshCallback is null)
+            return;
+
+        RefreshWindowsButton.IsEnabled = false;
+        try
+        {
+            var previousUnchecked = _monitorGroups
+                .SelectMany(g => g.Windows)
+                .Where(w => !w.IsSelected)
+                .Select(w => (w.Record.ProcessName, w.Record.ClassName, w.Record.TitleSnippet))
+                .ToHashSet();
+
+            SaveWorkspaceRefreshSnapshot refreshed = await _refreshCallback();
+            List<MonitorWindowGroup> nextGroups = BuildGroups(
+                refreshed.WindowData,
+                _settingsService,
+                refreshed.Desktops);
+
+            foreach (WindowCheckItem item in nextGroups.SelectMany(g => g.Windows))
+            {
+                if (previousUnchecked.Contains((item.Record.ProcessName, item.Record.ClassName, item.Record.TitleSnippet)))
+                    item.IsSelected = false;
+            }
+
+            _monitorGroups.Clear();
+            _monitorGroups.AddRange(nextGroups);
+            WindowGroupList.ItemsSource = null;
+            WindowGroupList.ItemsSource = _monitorGroups;
+            ExplorerTabWarningBanner.Visibility = refreshed.ExplorerTabCaptureWarning
+                ? Visibility.Visible
+                : Visibility.Collapsed;
+        }
+        finally
+        {
+            RefreshWindowsButton.IsEnabled = true;
+        }
+    }
+
+    private void OnSave(object sender, RoutedEventArgs e) => TryCommit();
     private void OnCancel(object sender, RoutedEventArgs e) => Close();
 
     private void OnKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
@@ -261,8 +329,8 @@ public partial class SaveWorkspaceDialog : FluentWindow
 
     private void SetAllWindows(bool value)
     {
-        foreach (var g in _monitorGroups)
-            foreach (var w in g.Windows)
+        foreach (MonitorWindowGroup g in _monitorGroups)
+            foreach (WindowCheckItem w in g.Windows)
                 w.IsSelected = value;
     }
 

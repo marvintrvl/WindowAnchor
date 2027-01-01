@@ -18,6 +18,9 @@ internal sealed class SaveProgressWindow : FluentWindow
     private readonly System.Windows.Controls.TextBlock   _counterText;
     private readonly System.Windows.Controls.TextBlock   _appNameText;
     private readonly System.Windows.Controls.TextBlock   _detailText;
+    private bool _operationActive = true;
+    private bool _contentRendered;
+    private bool _closeWhenRendered;
 
     public SaveProgressWindow(string workspaceName)
     {
@@ -111,6 +114,44 @@ internal sealed class SaveProgressWindow : FluentWindow
         content.Children.Add(_detailText);
 
         Content = root;
+        ContentRendered += OnContentRendered;
+        Closing += OnClosing;
+    }
+
+    /// <summary>
+    /// Closes the progress window safely even when a fast save completes before WPF UI's
+    /// TitleBar finishes its ContentRendered initialization (prevents Hwnd-of-zero crash).
+    /// </summary>
+    public void CompleteAndClose()
+    {
+        _operationActive = false;
+        if (_contentRendered)
+        {
+            Close();
+            return;
+        }
+
+        _closeWhenRendered = true;
+        Hide();
+    }
+
+    private void OnContentRendered(object? sender, System.EventArgs e)
+    {
+        _contentRendered = true;
+        if (_closeWhenRendered)
+        {
+            // Defer Close past the remaining ContentRendered subscribers (notably WPF-UI's
+            // TitleBar.OnWindowContentRendered) so they still observe a live HWND.
+            Dispatcher.BeginInvoke(
+                System.Windows.Threading.DispatcherPriority.Background,
+                new System.Action(Close));
+        }
+    }
+
+    private void OnClosing(object? sender, System.ComponentModel.CancelEventArgs e)
+    {
+        if (_operationActive)
+            e.Cancel = true;
     }
 
     /// <summary>
@@ -120,6 +161,9 @@ internal sealed class SaveProgressWindow : FluentWindow
     /// </summary>
     public void ApplyReport(SaveProgressReport r)
     {
+        if (!_operationActive)
+            return;
+
         if (r.Total > 0)
         {
             _progressBar.IsIndeterminate = false;

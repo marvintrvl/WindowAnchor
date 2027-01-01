@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -125,7 +125,7 @@ public partial class App : System.Windows.Application
         _windowService        = windowService;
         var jumpListService   = new JumpListService();
         var webAppService     = new WebAppService();
-        var browserSessionBridge = new BrowserSessionBridge();
+        var browserSessionBridge = new BrowserSessionBridge(ResolveBrowserTabConflict);
         var workspaceService  = new WorkspaceService(
             storageService,
             windowService,
@@ -155,6 +155,7 @@ public partial class App : System.Windows.Application
                 "WindowAnchor started minimized in the notification area");
 
         SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
+        SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
 
         // ── Startup workspace restore (deferred to the dispatcher idle queue) ──
         var startupBehavior = _settingsService.Settings.StartupBehavior;
@@ -229,6 +230,14 @@ public partial class App : System.Windows.Application
                 "Startup restore failed",
                 ex,
                 LogField.Public("errorCategory", "startup_restore"));
+        }
+    }
+
+    private void OnUserPreferenceChanged(object sender, UserPreferenceChangedEventArgs e)
+    {
+        if (e.Category is UserPreferenceCategory.General or UserPreferenceCategory.Color)
+        {
+            Dispatcher?.BeginInvoke(() => ApplicationThemeManager.ApplySystemTheme());
         }
     }
 
@@ -503,39 +512,28 @@ public partial class App : System.Windows.Application
         {
             foreach (var ws in workspaces)
             {
-                var item = new System.Windows.Controls.MenuItem
-                {
-                    Header = $"Restore: {ws.Name}"
-                };
                 var captured = ws;
-                item.Click += (_, _) => OnRestoreWorkspaceClick(captured);
-                workspacesItem.Items.Add(item);
-            }
+                var wsMenu = new System.Windows.Controls.MenuItem { Header = ws.Name };
 
-            workspacesItem.Items.Add(new System.Windows.Controls.Separator());
+                var restoreItem = new System.Windows.Controls.MenuItem { Header = "Restore (default)" };
+                restoreItem.Click += (_, _) => OnRestoreWorkspaceClick(captured);
+                wsMenu.Items.Add(restoreItem);
 
-            foreach (var ws in workspaces)
-            {
-                var switchItem = new System.Windows.Controls.MenuItem
-                {
-                    Header = $"Switch to: {ws.Name}"
-                };
-                var captured = ws;
+                var switchItem = new System.Windows.Controls.MenuItem { Header = "Switch to\u2026" };
                 switchItem.Click += (_, _) => OnSwitchWorkspaceClick(captured);
-                workspacesItem.Items.Add(switchItem);
-            }
+                wsMenu.Items.Add(switchItem);
 
-            workspacesItem.Items.Add(new System.Windows.Controls.Separator());
-
-            foreach (var ws in workspaces)
-            {
-                var alignItem = new System.Windows.Controls.MenuItem
-                {
-                    Header = $"Align + minimize others: {ws.Name}"
-                };
-                var captured = ws;
+                var alignItem = new System.Windows.Controls.MenuItem { Header = "Align + minimize others" };
                 alignItem.Click += (_, _) => OnAlignWorkspaceClick(captured);
-                workspacesItem.Items.Add(alignItem);
+                wsMenu.Items.Add(alignItem);
+
+                wsMenu.Items.Add(new System.Windows.Controls.Separator());
+
+                var previewItem = new System.Windows.Controls.MenuItem { Header = "Preview\u2026" };
+                previewItem.Click += (_, _) => OnPreviewWorkspaceClick(captured);
+                wsMenu.Items.Add(previewItem);
+
+                workspacesItem.Items.Add(wsMenu);
             }
         }
 
@@ -573,6 +571,15 @@ public partial class App : System.Windows.Application
                 RestoreMode.AlignAndMinimize);
     }
 
+    private void OnPreviewWorkspaceClick(WindowAnchor.Models.WorkspaceSnapshot snapshot)
+    {
+        if (_coordinator is not null)
+            _ = UI.RestorePlanPreviewWorkflow.RunAsync(
+                _coordinator,
+                snapshot,
+                RestoreMode.PreviewOnly);
+    }
+
     private async void OnExitClick(object sender, RoutedEventArgs e)
     {
         AppLogger.Info(
@@ -588,6 +595,7 @@ public partial class App : System.Windows.Application
             return;
 
         SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
+        SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
         if (_coordinator is not null)
             await _coordinator.DisposeAsync();
         if (_workspaceService is not null)
@@ -700,6 +708,36 @@ public partial class App : System.Windows.Application
                 result.Add(ws);
         }
         return result;
+    }
+
+    private BrowserTabRestorePolicy? ResolveBrowserTabConflict(int conflictCount)
+    {
+        if (_coordinator?.IsNonInteractiveRestoreActive == true || Dispatcher is null)
+            return null;
+
+        return Dispatcher.Invoke<BrowserTabRestorePolicy?>(() =>
+        {
+            string subject = conflictCount == 1
+                ? "A matching browser tab is"
+                : $"{conflictCount} matching browser tabs are";
+            string message = $"{subject} already open in the saved browser profile.\n\n" +
+                             "Yes reuses the existing tab. No opens a duplicate. Cancel leaves it unchanged.";
+            Window? owner = Windows.OfType<Window>()
+                .FirstOrDefault(window => window.IsVisible && window.IsActive)
+                ?? Windows.OfType<UI.RestoreProgressWindow>()
+                    .FirstOrDefault(window => window.IsVisible);
+            MessageBoxResult result = owner is not null
+                ? MessageBox.Show(owner, message, "Matching Browser Tabs",
+                    MessageBoxButton.YesNoCancel, MessageBoxImage.Question)
+                : MessageBox.Show(message, "Matching Browser Tabs",
+                    MessageBoxButton.YesNoCancel, MessageBoxImage.Question);
+            return result switch
+            {
+                MessageBoxResult.Yes => BrowserTabRestorePolicy.ReuseMatchingTab,
+                MessageBoxResult.No => BrowserTabRestorePolicy.OpenDuplicate,
+                _ => null
+            };
+        });
     }
 
     // ── Balloon helper ────────────────────────────────────────────────────────

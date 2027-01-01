@@ -35,7 +35,7 @@ internal sealed class RestoreBrowserAndLaunchPhase
         _virtualDesktops = virtualDesktops;
     }
 
-    internal async Task RestoreBrowserSessionsAsync(
+    internal async Task<bool> RestoreBrowserSessionsAsync(
         RestoreExecutionContext context,
         CancellationToken cancellationToken,
         IProgress<RestoreProgressReport>? progress)
@@ -43,6 +43,15 @@ internal sealed class RestoreBrowserAndLaunchPhase
         foreach (IndexedRestoreAction item in context.IndexedActions.Where(item =>
                      item.Action.Kind == RestoreActionKind.RestoreBrowserSession))
         {
+            if (cancellationToken.IsCancellationRequested)
+            {
+                context.Results[item.Index] = RestoreExecutionSupport.Result(
+                    item,
+                    RestoreExecutionActionStatus.Cancelled,
+                    staleReason: null,
+                    "Browser-session restoration was cancelled.");
+                return false;
+            }
             progress?.Report(new RestoreProgressReport(
                 RestoreProgressStage.CapturingBrowserSession,
                 "Restoring browser session",
@@ -51,7 +60,10 @@ internal sealed class RestoreBrowserAndLaunchPhase
                 context,
                 item,
                 cancellationToken).ConfigureAwait(false);
+            if (cancellationToken.IsCancellationRequested)
+                return false;
         }
+        return true;
     }
 
     internal void RestoreExistingWindows(RestoreExecutionContext context)
@@ -146,14 +158,17 @@ internal sealed class RestoreBrowserAndLaunchPhase
         }
     }
 
-    internal void MoveWindowsToVirtualDesktops(
+    internal bool MoveWindowsToVirtualDesktops(
         RestoreExecutionContext context,
+        CancellationToken cancellationToken,
         IProgress<RestoreProgressReport>? progress)
     {
         IndexedRestoreAction[] actions = context.IndexedActions.Where(item =>
             item.Action.Kind == RestoreActionKind.MoveWindowToVirtualDesktop).ToArray();
         for (int index = 0; index < actions.Length; index++)
         {
+            if (cancellationToken.IsCancellationRequested)
+                return false;
             IndexedRestoreAction item = actions[index];
             progress?.Report(new RestoreProgressReport(
                 RestoreProgressStage.MovingVirtualDesktops,
@@ -190,6 +205,10 @@ internal sealed class RestoreBrowserAndLaunchPhase
 
             VirtualDesktopMoveResult result = _virtualDesktops.TryMoveWindowToDesktop(
                 new IntPtr(handle), desktopId);
+            context.AssignedHwnds.Add(new IntPtr(handle));
+            state.AssignedWindowHandle = handle;
+            if (state.Status == RestoreExecutionEntryStatus.Pending)
+                state.Status = RestoreExecutionEntryStatus.Restored;
             context.Results[item.Index] = RestoreExecutionSupport.Result(
                 item,
                 result.Status == VirtualDesktopAssociationStatus.Available
@@ -200,6 +219,7 @@ internal sealed class RestoreBrowserAndLaunchPhase
                     ? "Moved the matched window to its saved virtual desktop."
                     : $"The saved virtual desktop move was unavailable; the window was left accessible. {result.Message}".Trim());
         }
+        return true;
     }
 
     internal async Task<bool> RestoreExplorerTabsAsync(
@@ -388,9 +408,11 @@ internal sealed class RestoreBrowserAndLaunchPhase
             return;
         }
 
-        _windowMutation.RestoreSingleWindow(
+        _windowMutation.TryRestoreSingleWindow(
             new IntPtr(handle),
-            RestoreExecutionSupport.ToWindowRecord(item.Action.TargetPlacement));
+            RestoreExecutionSupport.ToWindowRecord(item.Action.TargetPlacement),
+            out bool accessDenied);
+        state.PlacementAccessDenied |= accessDenied;
         context.AssignedHwnds.Add(new IntPtr(handle));
         state.Status = RestoreExecutionEntryStatus.Restored;
         state.AssignedWindowHandle = handle;

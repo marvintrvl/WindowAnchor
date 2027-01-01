@@ -6,6 +6,56 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [1.8.0.0] - 2027-01-01
+
+### Added
+- **Unified Restore Progress & Failure Summary** — Replaced the separate chromeless diagnostics
+  dialog with an in-place failure/partial-restore summary inside `RestoreProgressWindow`, featuring
+  friendly app names, status badges, plain-English reasons, expandable redacted technical details,
+  **Copy diagnostics**, and **Retry failed**.
+- **Save Workspace Refresh & Explorer Tab Warning** — Added an async **Refresh** button to
+  `SaveWorkspaceDialog` (preserving unchecked selections) and a non-blocking warning banner when
+  File Explorer tab COM enumeration fails (#24).
+
+### Changed
+- **Settings Redesign** — Reorganized `SettingsWindow` into a 4-section left navigation rail
+  (**Workspaces** default, **Restore & Switching**, **Browsers & Shortcuts**, **Monitors &
+  System**), moved **Help & Guide** to the rail footer, removed the low-contrast blue Help banner,
+  added confirmation on single-row workspace deletion, removed the redundant confirmation before
+  switching workspaces, and aligned icons and labels across buttons and navigation items.
+- **Help & Guide Redesign** — Replaced disconnected floating tabs and cards with connected flowing
+  tabs and clearer divider-separated sections in both Light and Dark themes.
+- **Compact Restore Preview** — Rebuilt `RestorePlanPreviewDialog` in XAML with 2-line rows,
+  friendly monitor names, collapsible per-row details, caution/blocking banners only when relevant,
+  and readable virtual desktop move labels.
+- **Tray Menu & Theme Tracking** — Consolidated the tray **Workspaces** submenu to one submenu per
+  workspace, simplified default user-facing restore modes (**Resume**, **Move existing**,
+  **Exact switch**, plus **Preview Only**), and moved live OS Light/Dark theme tracking to a single
+  application-level listener.
+- **Restore & Maintenance Simplifications** — Added single-HWND revalidation (`TryGetWindowWithPid`),
+  UIPI access-denied short-circuiting with zero retries, `SupportsFreshLaunch` on `IAppAdapter`,
+  shared `AppAdapterRegistry`, per-stage restore timings, `Info` default diagnostic logging, COM
+  cleanup in `VirtualDesktopAssociationService`, and removed unused sync groundwork.
+- **Documentation & Tests** — Revamped `README.md` around workspace and session restoration and
+  reorganized test files by domain (removing catch-all `Phase4`/`Phase6` files and adding STA UI
+  coverage).
+
+### Performance
+- **Faster Window Enumeration & Save/Restore** — Added per-pass PID caching and lightweight
+  fast-skipping in `WindowInventory`, lazy Explorer COM capture, `QueryExecutablePath` in place of
+  `Process.MainModule`, lazy CRC-64 Jump List lookups with cross-save caching and direct stream
+  reads, deduplicated/pruned folder fallback search, and instant named-pipe presence checks in
+  `BrowserSessionBridge`.
+
+### Fixed
+- **Restore Correctness & Safety** — Fixed `ResourcePath` revalidation for VS Code workspaces,
+  per-browser-family session filtering in restore approval, missing `MonitorId` tagging in
+  `WindowService.GetWindowsWithPids`, redundant virtual-desktop move actions, Explorer exact folder
+  path matching vs. leaf-name collisions, immediate cancellation handling across browser restore and
+  virtual desktop moves, `SaveProgressWindow` / `RestoreProgressWindow` close safety before first
+  render (#16), `NativeMessagingHost` shutdown cancellation and backoff, version-sibling process
+  matching, and browser conflict prompt suppression during non-interactive restores.
+
 ## [1.7.0.4] - 2026-12-27
 
 ### Fixed

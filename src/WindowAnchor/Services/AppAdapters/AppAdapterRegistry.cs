@@ -68,6 +68,10 @@ internal sealed class AppAdapterRegistry
         _adapters.Append(_fallback).Select(adapter => adapter.ReadinessStrategy)
             .Where(strategy => strategy != null).Cast<IAppReadinessStrategy>().ToArray();
 
+    internal bool SupportsFreshLaunch(WorkspaceEntry entry) =>
+        _adapters.Any(adapter => adapter.CanHandle(entry) && adapter.SupportsFreshLaunch(entry)) ||
+        _fallback.SupportsFreshLaunch(entry);
+
     internal IReadOnlyList<IWindowPlacementVerificationStrategy> PlacementVerificationStrategies =>
         _adapters.Append(_fallback).Select(adapter => adapter.PlacementVerificationStrategy)
             .Where(strategy => strategy != null).Cast<IWindowPlacementVerificationStrategy>().ToArray();

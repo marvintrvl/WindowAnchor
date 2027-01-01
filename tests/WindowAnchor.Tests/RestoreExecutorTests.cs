@@ -1114,12 +1114,161 @@ public class RestoreExecutorTests
         Assert.Single(mutation.Restores);
     }
 
+    [Fact]
+    public async Task Exact_resume_skips_virtual_desktop_move_when_already_on_saved_desktop()
+    {
+        Guid desktopId = Guid.Parse("aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee");
+        WorkspaceEntry entry = Entry(@"C:\Apps\editor.exe", "Notes");
+        entry.Position.VirtualDesktopId = desktopId.ToString("D");
+        WindowRecord liveRecord = Record(entry.ExecutablePath, "Notes");
+        liveRecord.VirtualDesktopId = desktopId.ToString("D");
+        var liveHwnd = new IntPtr(42);
+        RestorePlan plan = Plan(
+            Snapshot(entry),
+            [WindowIdentityExtractor.FromLive(liveHwnd, 4242, liveRecord)],
+            mode: RestoreMode.Resume,
+            exactTopology: true,
+            virtualDesktopAssociationEnabled: true);
+
+        Assert.Empty(plan.Actions);
+
+        var desktops = new FakeVirtualDesktopAssociation();
+        var inventory = new FakeWindowInventory { Live = new() { [liveHwnd] = (4242u, liveRecord) } };
+        RestoreExecutionResult result = await Executor(
+            inventory,
+            new RecordingWindowMutation(),
+            virtualDesktops: desktops).ExecuteAsync(plan);
+
+        Assert.Equal(RestoreExecutionStatus.Completed, result.Status);
+        Assert.Equal(RestoreExecutionEntryStatus.Restored, Assert.Single(result.Entries).Status);
+        Assert.Equal([42L], result.AssignedWindowHandles);
+        Assert.Empty(desktops.MoveCalls);
+    }
+
+    [Fact]
+    public async Task Matched_window_needing_only_virtual_desktop_move_still_reports_restored_and_assigned()
+    {
+        Guid savedDesktop = Guid.Parse("11111111-1111-4111-8111-111111111111");
+        Guid liveDesktop = Guid.Parse("22222222-2222-4222-8222-222222222222");
+        WorkspaceEntry entry = Entry(@"C:\Apps\editor.exe", "Notes");
+        entry.Position.VirtualDesktopId = savedDesktop.ToString("D");
+        WindowRecord liveRecord = Record(entry.ExecutablePath, "Notes");
+        liveRecord.VirtualDesktopId = liveDesktop.ToString("D");
+        var liveHwnd = new IntPtr(77);
+        RestorePlan plan = Plan(
+            Snapshot(entry),
+            [WindowIdentityExtractor.FromLive(liveHwnd, 777, liveRecord)],
+            mode: RestoreMode.Resume,
+            exactTopology: true,
+            virtualDesktopAssociationEnabled: true);
+
+        Assert.Single(plan.Actions, action => action.Kind == RestoreActionKind.MoveWindowToVirtualDesktop);
+
+        var desktops = new FakeVirtualDesktopAssociation();
+        var inventory = new FakeWindowInventory { Live = new() { [liveHwnd] = (777u, liveRecord) } };
+        RestoreExecutionResult result = await Executor(
+            inventory,
+            new RecordingWindowMutation(),
+            virtualDesktops: desktops).ExecuteAsync(plan);
+
+        Assert.Equal(RestoreExecutionStatus.Completed, result.Status);
+        Assert.Equal(RestoreExecutionEntryStatus.Restored, Assert.Single(result.Entries).Status);
+        Assert.Equal([77L], result.AssignedWindowHandles);
+        Assert.Single(desktops.MoveCalls);
+    }
+
+    [Fact]
+    public async Task Cancellation_during_browser_restore_does_not_mutate_existing_windows()
+    {
+        WorkspaceEntry browserEntry = Entry(@"C:\Apps\brave.exe", "Browser");
+        browserEntry.ProcessName = "brave";
+        browserEntry.WindowClassName = "Chrome_WidgetWin_1";
+        WorkspaceEntry editorEntry = Entry(@"C:\Apps\editor.exe", "Notes");
+        WorkspaceSnapshot snapshot = Snapshot(browserEntry, editorEntry);
+        snapshot.BrowserSessions.Add(new BrowserSession { Browser = "brave", ActiveTitle = "Browser" });
+        WindowRecord editorRecord = Record(editorEntry.ExecutablePath, "Notes");
+        RestorePlan plan = Plan(
+            snapshot,
+            [WindowIdentityExtractor.FromLive(new IntPtr(55), 555, editorRecord)],
+            browserAvailability: BrowserSessionRestoreAvailability.Available,
+            mode: RestoreMode.MoveExisting);
+        plan = plan with
+        {
+            Actions = new[]
+            {
+                new RestoreAction(null, RestoreActionKind.RestoreBrowserSession, null,
+                    snapshot.Name, "", false, null, "Restore browser session.")
+            }.Concat(plan.Actions).ToArray()
+        };
+
+        using var cts = new CancellationTokenSource();
+        var browser = new CancellingBrowserConnector(cts);
+        var mutation = new RecordingWindowMutation();
+        var inventory = new FakeWindowInventory { Live = new() { [new IntPtr(55)] = (555u, editorRecord) } };
+
+        RestoreExecutionResult result = await Executor(
+            inventory,
+            mutation,
+            browser: browser).ExecuteAsync(plan, cts.Token);
+
+        Assert.Equal(RestoreExecutionStatus.Cancelled, result.Status);
+        Assert.True(result.WasCancelled);
+        Assert.Empty(mutation.Restores);
+    }
+
+    [Fact]
+    public async Task Access_denied_placement_is_reported_non_fatal_unavailable_with_zero_retries_for_any_app()
+    {
+        WorkspaceEntry entry = Entry(@"C:\Windows\System32\Taskmgr.exe", "Task Manager");
+        RestorePlan plan = Plan(
+            Snapshot(entry),
+            [Live(140, 1400, entry.ExecutablePath, "Task Manager")],
+            mode: RestoreMode.MoveExisting);
+        var mutation = new AccessDeniedWindowMutation();
+        var probe = new FakeWindowPlacementProbe
+        {
+            DefaultObservation = Placement(Assert.Single(plan.Entries).TargetPlacement, 200)
+        };
+
+        RestoreExecutionResult result = await Executor(
+            Inventory((140, 1400, entry.ExecutablePath, "Task Manager")),
+            mutation,
+            placementProbe: probe).ExecuteAsync(plan);
+
+        Assert.Equal(RestoreExecutionStatus.Completed, result.Status);
+        Assert.Equal(1, mutation.Attempts);
+        Assert.Empty(result.PlacementFailures);
+        RestoreExecutionEntryResult entryResult = Assert.Single(result.Entries);
+        Assert.Equal(RestoreExecutionEntryStatus.Restored, entryResult.Status);
+        Assert.Equal(WindowPlacementVerificationState.Unavailable, entryResult.PlacementVerification);
+        Assert.Equal(0, entryResult.PlacementRetryCount);
+    }
+
+    [Fact]
+    public async Task Revalidation_uses_single_hwnd_lookup_without_repeating_full_enumeration()
+    {
+        WorkspaceEntry entry = Entry(@"C:\Apps\editor.exe", "Notes");
+        RestorePlan plan = Plan(
+            Snapshot(entry),
+            [Live(150, 1500, entry.ExecutablePath, "Notes")],
+            mode: RestoreMode.MoveExisting);
+        var inventory = new SingleHwndCountingInventory(150, 1500, entry.ExecutablePath, "Notes");
+
+        RestoreExecutionResult result = await Executor(
+            inventory,
+            new RecordingWindowMutation()).ExecuteAsync(plan);
+
+        Assert.Equal(RestoreExecutionStatus.Completed, result.Status);
+        Assert.Equal(1, inventory.FullEnumCalls);
+        Assert.True(inventory.SingleLookupCalls >= 1);
+    }
+
     private static RestoreExecutor Executor(
-        FakeWindowInventory inventory,
-        RecordingWindowMutation mutation,
+        IWindowInventory inventory,
+        IWindowMutation mutation,
         RecordingRestoreProcessLauncher? process = null,
         FakeRestoreClock? clock = null,
-        FakeBrowserSessionConnector? browser = null,
+        IBrowserSessionConnector? browser = null,
         FakeRestoreResourceBoundary? resources = null,
         FakeAppReadinessProbe? readinessProbe = null,
         AppReadinessPolicy? readinessPolicy = null,
@@ -1134,7 +1283,9 @@ public class RestoreExecutorTests
             clock ?? new FakeRestoreClock(),
             resources ?? new FakeRestoreResourceBoundary(),
             browser,
-            readinessProbe ?? new FakeAppReadinessProbe(inventory),
+            readinessProbe ?? (inventory is FakeWindowInventory fake
+                ? (IAppReadinessProbe)new FakeAppReadinessProbe(fake)
+                : new SystemAppReadinessProbe(inventory)),
             readinessPolicy,
             readinessStrategies,
             placementProbe,
@@ -1233,6 +1384,57 @@ public class RestoreExecutorTests
         RetryDelay = TimeSpan.Zero,
         MaxRetries = maxRetries
     };
+
+    private sealed class CancellingBrowserConnector(CancellationTokenSource cts) : IBrowserSessionConnector
+    {
+        public Task<BrowserCaptureResult> CaptureAsync(
+            string workspaceName,
+            IEnumerable<BrowserCaptureTarget> selectedBrowserWindows,
+            CancellationToken ct = default) =>
+            Task.FromResult(BrowserCaptureResult.Empty(BrowserCaptureStatus.Skipped));
+
+        public Task<bool> RestoreAsync(
+            string workspaceName,
+            List<BrowserSession> sessions,
+            CancellationToken ct = default)
+        {
+            cts.Cancel();
+            throw new OperationCanceledException(cts.Token);
+        }
+    }
+
+    private sealed class AccessDeniedWindowMutation : IWindowMutation
+    {
+        public int Attempts { get; private set; }
+        public void RestoreSingleWindow(IntPtr hWnd, WindowRecord record) => Attempts++;
+        public bool TryRestoreSingleWindow(IntPtr hWnd, WindowRecord record, out bool accessDenied)
+        {
+            Attempts++;
+            accessDenied = true;
+            return false;
+        }
+        public int MinimizeUserWindowsExcept(WindowCandidatePolicy policy, HashSet<IntPtr> keep) => 0;
+    }
+
+    private sealed class SingleHwndCountingInventory(int hwnd, uint pid, string exe, string title) : IWindowInventory
+    {
+        private readonly Dictionary<IntPtr, (uint Pid, WindowRecord Record)> _live = Records((hwnd, pid, exe, title));
+        public int FullEnumCalls { get; private set; }
+        public int SingleLookupCalls { get; private set; }
+        public List<WindowRecord> SnapshotWindows(WindowCandidatePolicy policy, List<MonitorInfo>? monitors = null) =>
+            _live.Values.Select(v => v.Record).ToList();
+        public Dictionary<IntPtr, (uint Pid, WindowRecord Record)> GetWindowsWithPids(WindowCandidatePolicy policy)
+        {
+            FullEnumCalls++;
+            return new Dictionary<IntPtr, (uint, WindowRecord)>(_live);
+        }
+        public bool TryGetWindowWithPid(IntPtr hWnd, WindowCandidatePolicy policy, out (uint Pid, WindowRecord Record) window)
+        {
+            SingleLookupCalls++;
+            return _live.TryGetValue(hWnd, out window);
+        }
+        public bool IsWindowAlive(IntPtr hWnd) => _live.ContainsKey(hWnd);
+    }
 
     private sealed class ImmediateSpecialAppReadinessStrategy : IAppReadinessStrategy
     {

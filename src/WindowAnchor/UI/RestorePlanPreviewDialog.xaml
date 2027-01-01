@@ -1,0 +1,128 @@
+<ui:FluentWindow
+    x:Class="WindowAnchor.UI.RestorePlanPreviewDialog"
+    x:ClassModifier="internal"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
+    Title="Review restore"
+    Width="720"
+    Height="640"
+    MinWidth="580"
+    MinHeight="460"
+    WindowStartupLocation="CenterOwner"
+    ExtendsContentIntoTitleBar="True"
+    ShowInTaskbar="False">
+
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+
+        <ui:TitleBar x:Name="WindowTitleBar"
+                     Grid.Row="0"
+                     Title="Review restore"
+                     ShowMinimize="False"
+                     ShowMaximize="False"/>
+
+        <Grid Grid.Row="1" Margin="24,10,24,20">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="*"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
+
+            <!-- Header -->
+            <StackPanel Grid.Row="0" Margin="0,0,0,12">
+                <TextBlock x:Name="HeadingText"
+                           FontSize="19"
+                           FontWeight="SemiBold"
+                           Foreground="{DynamicResource TextFillColorPrimaryBrush}"
+                           AutomationProperties.HeadingLevel="Level1"/>
+                <TextBlock x:Name="SubtitleText"
+                           FontSize="12"
+                           TextWrapping="Wrap"
+                           Margin="0,3,0,0"
+                           Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+            </StackPanel>
+
+            <!-- Notices (only shown when destructive or blocked) -->
+            <StackPanel Grid.Row="1">
+                <Border x:Name="CautionNotice"
+                        Visibility="Collapsed"
+                        CornerRadius="8"
+                        BorderThickness="1"
+                        BorderBrush="{DynamicResource SystemFillColorCautionBrush}"
+                        Background="{DynamicResource SystemFillColorCautionBackgroundBrush}"
+                        Padding="12,8"
+                        Margin="0,0,0,8">
+                    <TextBlock x:Name="CautionNoticeText"
+                               FontSize="12"
+                               TextWrapping="Wrap"
+                               Foreground="{DynamicResource TextFillColorPrimaryBrush}"/>
+                </Border>
+                <Border x:Name="BlockingNotice"
+                        Visibility="Collapsed"
+                        CornerRadius="8"
+                        BorderThickness="1"
+                        BorderBrush="{DynamicResource SystemFillColorCriticalBrush}"
+                        Background="{DynamicResource SystemFillColorCriticalBackgroundBrush}"
+                        Padding="12,8"
+                        Margin="0,0,0,8">
+                    <TextBlock Text="Resolve blocking errors or uncheck affected items before continuing."
+                               FontSize="12"
+                               TextWrapping="Wrap"
+                               Foreground="{DynamicResource TextFillColorPrimaryBrush}"/>
+                </Border>
+            </StackPanel>
+
+            <!-- Entry list (right padding prevents scrollbar overlapping outcome badges) -->
+            <ScrollViewer x:Name="EntriesScroll"
+                          Grid.Row="2"
+                          VerticalScrollBarVisibility="Auto"
+                          HorizontalScrollBarVisibility="Disabled"
+                          Padding="0,0,12,0"
+                          Margin="0,4,0,10"
+                          Focusable="False"
+                          AutomationProperties.Name="Restore plan entries">
+                <StackPanel x:Name="EntryPanel"/>
+            </ScrollViewer>
+
+            <!-- Global workspace actions -->
+            <StackPanel x:Name="GlobalActionsPanel"
+                        Grid.Row="3"
+                        Margin="0,0,0,10"/>
+
+            <!-- Footer -->
+            <Grid Grid.Row="4">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock x:Name="SelectionSummaryText"
+                           VerticalAlignment="Center"
+                           FontSize="12"
+                           Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                           AutomationProperties.LiveSetting="Polite"/>
+                <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right">
+                    <ui:Button x:Name="CancelButton"
+                               Content="Cancel"
+                               Appearance="Secondary"
+                               IsCancel="True"
+                               MinWidth="88"
+                               Margin="0,0,8,0"
+                               AutomationProperties.Name="Cancel restore"
+                               Click="OnCancelClick"/>
+                    <ui:Button x:Name="RestoreButton"
+                               Content="Restore selected"
+                               Appearance="Primary"
+                               IsDefault="True"
+                               MinWidth="128"
+                               Click="OnRestoreClick"/>
+                </StackPanel>
+            </Grid>
+        </Grid>
+    </Grid>
+</ui:FluentWindow>

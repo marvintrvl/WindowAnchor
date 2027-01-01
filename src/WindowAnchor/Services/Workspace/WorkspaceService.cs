@@ -135,7 +135,8 @@ public class WorkspaceService : IAsyncDisposable
         _browserSessionConnector = browserSessionConnector;
         _settingsService = settingsService;
         _restoreResources = restoreResources ?? new FileSystemRestoreResourceBoundary();
-        AppAdapterRegistry planningAdapters = AppAdapterRegistry.CreatePlanningDefault();
+        var captureResourceResolver = new CaptureResourceResolver(jumpListService);
+        _appAdapters = AppAdapterRegistry.CreateCaptureDefault(_webAppService, captureResourceResolver);
         _restoreExecutor = new RestoreExecutor(
             _windowInventory,
             _windowMutation,
@@ -145,12 +146,12 @@ public class WorkspaceService : IAsyncDisposable
             _browserSessionConnector,
             appReadinessProbe ?? new SystemAppReadinessProbe(_windowInventory),
             appReadinessPolicy,
-            appReadinessStrategies ?? planningAdapters.ReadinessStrategies,
+            appReadinessStrategies ?? _appAdapters.ReadinessStrategies,
             placementProbe ?? (_windowInventory is WindowService
                 ? new SystemWindowPlacementProbe()
                 : new InventoryWindowPlacementProbe(_windowInventory)),
             placementPolicy,
-            placementStrategies ?? planningAdapters.PlacementVerificationStrategies);
+            placementStrategies ?? _appAdapters.PlacementVerificationStrategies);
         _restoreObservationBuilder = new RestoreObservationBuilder(
             _windowInventory,
             _monitorInventory,
@@ -159,8 +160,6 @@ public class WorkspaceService : IAsyncDisposable
             _webAppService,
             _settingsService,
             _browserSessionConnector);
-        var captureResourceResolver = new CaptureResourceResolver(jumpListService);
-        _appAdapters = AppAdapterRegistry.CreateCaptureDefault(_webAppService, captureResourceResolver);
         var capturedWindowEntryFactory = new CapturedWindowEntryFactory(_appAdapters);
         _workspaceSnapshotBuilder = new WorkspaceSnapshotBuilder(
             _windowInventory,
@@ -204,6 +203,9 @@ public class WorkspaceService : IAsyncDisposable
 
     /// <summary>Returns the current monitor fingerprint (hash of the connected display configuration).</summary>
     public string GetCurrentMonitorFingerprint() => _monitorInventory.GetCurrentMonitorFingerprint();
+
+    /// <summary>True when the last window preview/capture observed an Explorer tab COM failure.</summary>
+    internal bool LastExplorerTabCaptureFailed => _windowInventory.LastExplorerTabCaptureFailed;
 
     /// <summary>
     /// Returns current monitors paired with all visible windows on each monitor.

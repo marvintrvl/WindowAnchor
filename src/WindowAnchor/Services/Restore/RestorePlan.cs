@@ -403,6 +403,13 @@ public sealed record RestoreAction(
     /// <summary>Approved Terminal tab directories to revalidate before launching wt.exe.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public IReadOnlyList<string>? TerminalDirectories { get; init; }
+
+    /// <summary>
+    /// Explicit resource path (file or folder) to revalidate when <see cref="Arguments"/>
+    /// includes CLI flags (for example VS Code's <c>--new-window "&lt;path&gt;"</c>).
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public string? ResourcePath { get; init; }
 }
 
 /// <summary>Deterministic outcome assigned to one saved workspace entry.</summary>
@@ -622,7 +629,10 @@ public sealed record RestorePlan
             LogRedactionMode.Redacted),
         TargetPlacement = action.TargetPlacement is null
             ? null
-            : RedactPlacement(action.TargetPlacement)
+            : RedactPlacement(action.TargetPlacement),
+        ResourcePath = action.ResourcePath is null
+            ? null
+            : RedactPath(action.ResourcePath)
     };
 
     private static RestoreBrowserSession RedactBrowserSession(RestoreBrowserSession session) =>

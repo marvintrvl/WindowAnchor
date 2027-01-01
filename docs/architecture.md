@@ -1,7 +1,7 @@
 # WindowAnchor — Architecture
 
 This document describes the current development architecture of WindowAnchor for contributors and
-maintainers. The latest released baseline is v1.7.0; implementation status is tracked in
+maintainers. The latest released baseline is v1.8.0.0; implementation status is tracked in
 [`implementation-status.md`](implementation-status.md).
 
 ---
@@ -39,7 +39,7 @@ Service source is organized by ownership rather than kept in one flat folder:
 | `Services/Capture` | Snapshot construction, resource discovery, title parsing, and Jump Lists. |
 | `Services/Desktop` | Monitor topology, window inventory/mutation, placement geometry, and rescue. |
 | `Services/Restore` | Pure planning, matching, execution phases, diagnostics projection, and simulation. |
-| `Services/Storage` | Atomic persistence, repositories, migrations, aliases, transfer, and sync transport. |
+| `Services/Storage` | Atomic persistence, repositories, migrations, aliases, and local transfer. |
 | `Services/System` | Settings, logging, startup, hotkeys, onboarding, and executable rebinding. |
 | `Services/Workspace` | Capture/restore façade, checkpointing, variants, switching, and coordination. |
 
@@ -116,10 +116,19 @@ readiness strategy, and placement-verification strategy while matching safety, H
 resource validation, and mutation remain shared boundaries.
 
 - `ChromiumWebAppAdapter` captures installed PWA shortcut/fallback metadata and plans its launch.
-- `DedicatedBrowserWindowAdapter` plans a saved URL as an explicit new browser window.
-- `ExplorerFolderAdapter` captures the active folder plus the ordered multi-tab session when
-  file/folder capture is enabled. `ExplorerTabSessionService` performs Shell automation on one
-  dedicated STA thread and reconciles missing tabs only after the assigned Explorer HWND is ready.
+- `DedicatedBrowserWindowAdapter` plans a saved URL as an explicit new browser window (supports fresh launch).
+- `ExplorerFolderAdapter` captures the active folder plus the ordered multi-tab session (including
+  Windows Shell library locations) when file/folder capture is enabled. `ExplorerTabSessionService`
+  performs Shell automation on one dedicated STA thread and reconciles missing tabs only after the
+  assigned Explorer HWND is ready.
+- `VsCodeWorkspaceAdapter` captures `.code-workspace` files and project folders and restores them via
+  Code's `--new-window` / `--reuse-window` CLI while storing the explicit `ResourcePath` for revalidation.
+- `WindowsTerminalAdapter` captures explicitly confirmed tab profiles/directories and launches a new
+  window with `wt -w -1` (supports fresh launch).
+- `AtLauncherAdapter` starts ATLauncher through its stable `ATLauncher.exe` bootstrapper instead of its
+  bundled `javaw.exe`.
+- `IobitUninstallerAdapter` records IObit Uninstaller's geometry limitation as non-fatal unavailable
+  placement alongside generic `ERROR_ACCESS_DENIED` UIPI handling in `WindowService`.
 - `GenericWindowsAppAdapter` preserves generic executable, document/workspace, MSIX activation,
   and ordinary Win32 fallback behavior when no specialized adapter accepts the entry.
 
@@ -186,9 +195,7 @@ rejected before checkpointing or mutation. Selective restore and Align/Minimize 
 wrappers over Resume behavior.
 
 Per-entry overrides can force reuse, launch-if-missing, always-launch-new, never-launch,
-never-close, or ignore-during-switch behavior. Fresh launch is guaranteed only for an entry with an
-explicit distinct-window launch contract; currently that is a dedicated browser URL launched with
-`--new-window`. Unsupported requests produce `UnsupportedAlwaysLaunchNew` and safely reuse the best
+never-close, or ignore-during-switch behavior. Fresh launch is guaranteed only for an entry whose adapter advertises `SupportsFreshLaunch`: currently dedicated browser URLs (`--new-window`) and Windows Terminal entries with saved tabs (`wt -w -1`). Unsupported requests produce `UnsupportedAlwaysLaunchNew` and safely reuse the best
 existing match. For a supported fresh launch, the plan records pre-existing eligible HWNDs so the
 readiness phase cannot mistake an old window for the newly requested one.
 
@@ -209,7 +216,7 @@ is embedded in the immutable plan and revalidated immediately before launch.
 
 ### Semantic and monitor-relative placement
 
-Workspace schema v7 retains the legacy absolute normal rectangle and separate `ShowCmd`, source
+Workspace schema v10 retains the legacy absolute normal rectangle and separate `ShowCmd`, source
 monitor bounds/work area/DPI, `NormalizedWindowLayout`, topology-specific layout variants, and an
 explicit VS Code workspace kind. Capture derives X/Y/W/H relative to the work area, horizontal and
 vertical anchors, and recognizable full, left/right half, top/bottom half, thirds, centered, or
@@ -267,29 +274,21 @@ reused by another PID still invalidates the plan.
 
 ### Virtual-desktop association
 
-Virtual-desktop association is an explicit, off-by-default Windows 10/11 preference. At capture,
-`VirtualDesktopAssociationService` calls only the documented Shell
-`IVirtualDesktopManager.GetWindowDesktopId(HWND)` and
-`IsWindowOnCurrentVirtualDesktop(HWND)` methods. The ordinary policy continues to reject every
-DWM-cloaked surface. A narrow opt-in path admits a window only when Windows reports that it is not
-on the current desktop, DWM identifies Shell cloaking, and the same ownership/style/title/bounds
-task-window checks pass with the cloak removed. Application-cloaked, inherited, tool, shell-chrome,
-and non-activatable surfaces remain excluded. The Save dialog groups the resulting windows by
-observed desktop GUID and monitor; because the supported interface exposes no names or ordering,
-it labels groups as current or deterministic inactive desktops rather than guessing Windows' UI
-number.
+Virtual-desktop capture and restoration are enabled automatically on Windows 10/11 (the legacy
+opt-in toggle was removed in v1.7.0). At capture, `VirtualDesktopAssociationService` calls the
+documented Shell `IVirtualDesktopManager.GetWindowDesktopId(HWND)` and
+`IsWindowOnCurrentVirtualDesktop(HWND)` methods, while `VirtualDesktopCatalog` reads best-effort
+desktop names/order from Explorer's registry metadata with an observed-membership fallback. A narrow
+inventory path admits a Shell-cloaked window only when Windows reports it is on an inactive virtual
+desktop and ordinary task-window checks pass with the cloak removed.
 
-The same narrow inventory path applies to restore matching, so a window on an inactive desktop is
-reused instead of duplicated. At planning, a valid GUID produces a
-`MoveWindowToVirtualDesktop` action only for a safely selected live match. An explicit Restore
-Preview match retains that GUID and receives the same action.
-
-At execution, the HWND is revalidated again before the documented
-`IVirtualDesktopManager.MoveWindowToDesktop(HWND, GUID)` call. The service never calls an
-undocumented interface and has no code path to create, enumerate, name, or switch desktops. A
-missing, rejected, unsupported, or unavailable GUID is an action-level `Skipped` outcome; it does
-not fail the restore or hide/close the window. This boundary follows Microsoft's guidance that
-apps should not automatically switch the user between desktops.
+At planning, a `MoveWindowToVirtualDesktop` action is emitted when the saved desktop GUID is valid
+and the matched live window is not already confirmed to be on that desktop. At execution,
+`VirtualDesktopAssociationService` uses build-selected private Windows 11 Shell interfaces (23H2 and
+24H2/25H2) to create missing desktops and move cross-process/root-owner views, falling back to the
+documented `IVirtualDesktopManager.MoveWindowToDesktop` call. Missing, rejected, unsupported, or
+unavailable operations produce an action-level `Skipped` outcome and never fail the restore or switch
+the user's active desktop.
 
 ### Application readiness
 
@@ -534,7 +533,7 @@ from being mixed.
     - `checkpoints/{workspaceId}.checkpoint.json` — recovery checkpoints.
     - `checkpoints/checkpoint-index.json` — versioned, reconstructable recovery metadata index.
     - `temporary-captures/{workspaceId}.temporary.json` — short-lived captures.
-    - `settings.json` — versioned application settings (schema v8) with ID-based workspace
+    - `settings.json` — versioned application settings (schema v11) with ID-based workspace
       references, composite learned window-match hints, preview/checkpoint preferences, persistent
       app identities, logical path aliases, rescue threshold, browser-tab restore preference, and
       first-run completion flag. The
@@ -571,9 +570,8 @@ from being mixed.
   transfer v1 and supported workspace payloads, preview stable-ID/name collisions, detect a file
   changed after preview, and always import a separate copy. It never transfers app settings,
   credentials, cookies, document contents, or native browser-host data.
-- `ISyncProvider` and `FolderSyncProvider` are partial WA-034 transport groundwork. Provider writes
-  are atomic and transport-neutral, but staged local migration/validation, manifests, device IDs,
-  conflict copies, retries, exclusions, orchestration, and UI are intentionally not claimed.
+- Sync transport groundwork (`ISyncProvider` / `FolderSyncProvider`) was removed because cloud sync
+  is out of scope; local import/export uses `WorkspaceTransferService`.
 
 ### `LayoutCoordinator`
 Reacts to `WM_DISPLAYCHANGE` events forwarded from `App.xaml.cs`.

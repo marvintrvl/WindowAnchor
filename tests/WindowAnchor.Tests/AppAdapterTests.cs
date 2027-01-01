@@ -163,6 +163,139 @@ public class AppAdapterTests
         Assert.Equal((IntPtr)12, catalogMatch.SelectedCandidate?.Hwnd);
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void VsCode_planned_action_revalidates_with_real_filesystem_boundary(
+        bool reuseExistingWindow,
+        bool isWorkspaceFile)
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "wa-vscode-reval-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        string fakeCodeExe = Path.Combine(tempDir, "Code.exe");
+        File.WriteAllText(fakeCodeExe, "");
+        string targetPath = isWorkspaceFile
+            ? Path.Combine(tempDir, "app.code-workspace")
+            : Path.Combine(tempDir, "my-project");
+        if (isWorkspaceFile)
+            File.WriteAllText(targetPath, "{}");
+        else
+            Directory.CreateDirectory(targetPath);
+
+        try
+        {
+            var entry = new WorkspaceEntry
+            {
+                ExecutablePath = fakeCodeExe,
+                ProcessName = "Code",
+                WindowClassName = "Chrome_WidgetWin_1",
+                LaunchArg = targetPath,
+                EditorWorkspaceKind = isWorkspaceFile
+                    ? EditorWorkspaceKind.WorkspaceFile
+                    : EditorWorkspaceKind.Folder,
+                Position = new WindowRecord
+                {
+                    TitleSnippet = "my-project - Visual Studio Code",
+                    NormalRight = 1200,
+                    NormalBottom = 800,
+                    ShowCmd = 1
+                }
+            };
+            var snapshot = new WorkspaceSnapshot
+            {
+                WorkspaceId = "vscode-reval",
+                Name = "VSCode",
+                Monitors = [new MonitorInfo { MonitorId = "primary", Index = 0, BoundsRight = 1920, BoundsBottom = 1080, WorkAreaRight = 1920, WorkAreaBottom = 1040, Dpi = 96, IsPrimary = true }],
+                Entries = [entry]
+            };
+            var boundary = new FileSystemRestoreResourceBoundary();
+            var resources = new[]
+            {
+                boundary.Observe(0, RestoreResourceKind.Executable, fakeCodeExe),
+                boundary.Observe(0, RestoreResourceKind.LaunchTarget, targetPath)
+            };
+            var live = reuseExistingWindow
+                ? new[]
+                {
+                    WindowIdentityExtractor.FromLive(new IntPtr(10), 100, new WindowRecord
+                    {
+                        ExecutablePath = fakeCodeExe,
+                        ProcessName = "Code",
+                        ClassName = "Chrome_WidgetWin_1",
+                        TitleSnippet = "other - Visual Studio Code",
+                        NormalRight = 1200,
+                        NormalBottom = 800,
+                        ShowCmd = 1
+                    })
+                }
+                : Array.Empty<LiveWindowIdentity>();
+            var topology = new RestoreMonitorTopology
+            {
+                IsExactMatch = true,
+                Monitors = [new RestoreMonitor("primary", 0, 0, 0, 1920, 1080, 96, true, 0, 0, 1920, 1040)]
+            };
+
+            RestorePlan plan = RestorePlanner.Build(
+                snapshot,
+                new RestoreLiveInventory { Windows = live, Resources = resources },
+                topology,
+                RestoreMode.Resume);
+
+            RestoreAction openAction = Assert.Single(
+                plan.Actions,
+                action => action.Kind == RestoreActionKind.OpenResource);
+            Assert.Equal(targetPath, openAction.ResourcePath);
+            Assert.Contains(
+                reuseExistingWindow ? "--reuse-window" : "--new-window",
+                openAction.Arguments,
+                StringComparison.Ordinal);
+
+            RestoreResourceValidation valid = boundary.Revalidate(openAction);
+            Assert.True(valid.IsAvailable, valid.Explanation);
+
+            RestoreAction redacted = Assert.Single(
+                plan.Redact().Actions,
+                action => action.Kind == RestoreActionKind.OpenResource);
+            Assert.DoesNotContain(tempDir, redacted.ResourcePath ?? "", StringComparison.OrdinalIgnoreCase);
+
+            if (isWorkspaceFile)
+                File.Delete(targetPath);
+            else
+                Directory.Delete(targetPath);
+
+            RestoreResourceValidation missing = boundary.Revalidate(openAction);
+            Assert.False(missing.IsAvailable);
+            Assert.Equal(RestoreResourceAvailability.Missing, missing.Availability);
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void Registry_SupportsFreshLaunch_delegates_to_adapters()
+    {
+        var registry = AppAdapterRegistry.CreatePlanningDefault();
+        var dedicatedBrowser = new WorkspaceEntry
+        {
+            ProcessName = "brave",
+            IsDedicatedBrowserWindow = true,
+            BrowserUrl = "https://example.test/"
+        };
+        var terminalWithTabs = new WorkspaceEntry
+        {
+            ProcessName = "WindowsTerminal",
+            TerminalTabs = [new TerminalTab { StartingDirectory = @"C:\Temp" }]
+        };
+        var plainEditor = Entry("notepad");
+
+        Assert.True(registry.SupportsFreshLaunch(dedicatedBrowser));
+        Assert.True(registry.SupportsFreshLaunch(terminalWithTabs));
+        Assert.False(registry.SupportsFreshLaunch(plainEditor));
+    }
+
     private static AppAdapterCaptureContext Capture(WindowRecord window) => new(
         window,
         SaveFiles: true,

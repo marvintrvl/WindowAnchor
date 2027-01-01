@@ -2,7 +2,7 @@
 
 **Audit date:** 2026-09-30
 
-**Automated gate:** 380 passed, 0 failed, 0 skipped in Release
+**Automated gate:** 409 passed, 0 failed, 0 skipped in Release
 
 **Dependency audit:** no known vulnerable direct or transitive NuGet packages from configured sources
 
@@ -29,10 +29,11 @@ work. Automated tests do not replace live Windows application checks.
 - **Firefox:** the connector is published and Mozilla-signed on
   [Firefox Add-ons](https://addons.mozilla.org/en-US/firefox/addon/windowanchor-browser-connector/);
   a live signed multi-profile round trip remains a manual gate.
-- **Public issue #12:** update-safe Squirrel path rebinding is implemented and released; the issue
-  remains open for reporter verification against updated Discord Canary/PTB installs.
+- **Public issues #23 & #24:** v1.7.0.4 fixes for Explorer library tab ordering and loading-state
+  capture are released and awaiting reporter verification.
+- **Public issue #25:** optional automatic continuous File Explorer session recovery (feature request).
 
-## Partial work kept in scope
+## Removed unused groundwork
 
-Provider/cloud sync groundwork is not a shipped feature and is no longer an active product
-commitment. See [Roadmap.md](../Roadmap.md) for the intentionally narrow active pipeline.
+Unused `ISyncProvider` / `FolderSyncProvider` sync groundwork was removed because cloud sync is
+not an active product commitment. See [Roadmap.md](../Roadmap.md) for the active pipeline.

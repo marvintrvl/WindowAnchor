@@ -7,7 +7,6 @@ using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
-using System.Windows;
 using WindowAnchor.Models;
 
 namespace WindowAnchor.Services;
@@ -30,7 +29,7 @@ public sealed class BrowserSessionBridge : IBrowserSessionConnector
     private readonly Func<int, BrowserTabRestorePolicy?> _resolveTabConflict;
 
     public BrowserSessionBridge(Func<int, BrowserTabRestorePolicy?>? resolveTabConflict = null) =>
-        _resolveTabConflict = resolveTabConflict ?? ResolveTabConflict;
+        _resolveTabConflict = resolveTabConflict ?? (_ => null);
 
     public async Task<BrowserCaptureResult> CaptureAsync(
         string workspaceName,
@@ -307,33 +306,12 @@ public sealed class BrowserSessionBridge : IBrowserSessionConnector
             requestId = Guid.NewGuid().ToString("N")
         }, ct);
 
-    private static BrowserTabRestorePolicy? ResolveTabConflict(int conflictCount)
-    {
-        if (Application.Current?.Dispatcher is null)
-            return null;
-
-        return Application.Current.Dispatcher.Invoke<BrowserTabRestorePolicy?>(() =>
-        {
-            string subject = conflictCount == 1 ? "A matching browser tab is" :
-                $"{conflictCount} matching browser tabs are";
-            MessageBoxResult result = MessageBox.Show(
-                $"{subject} already open in the saved browser profile.\n\n" +
-                "Yes reuses the existing tab. No opens a duplicate. Cancel leaves it unchanged.",
-                "Matching Browser Tabs",
-                MessageBoxButton.YesNoCancel,
-                MessageBoxImage.Question);
-            return result switch
-            {
-                MessageBoxResult.Yes => BrowserTabRestorePolicy.ReuseMatchingTab,
-                MessageBoxResult.No => BrowserTabRestorePolicy.OpenDuplicate,
-                _ => null
-            };
-        });
-    }
-
     private static async Task<JsonDocument> SendAsync(string pipeName, object request, CancellationToken ct)
     {
         string json = JsonSerializer.Serialize(request, ProtocolJsonOptions);
+        if (!PipeExists(pipeName))
+            throw new IOException($"The {ConnectorName(pipeName)} browser connector is not available.");
+
         using var client = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
         using var connectTimeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         connectTimeout.CancelAfter(ConnectionTimeoutMs);
@@ -362,6 +340,19 @@ public sealed class BrowserSessionBridge : IBrowserSessionConnector
             throw new TimeoutException(
                 $"Browser host did not respond within {ResponseTimeoutMs} ms.",
                 ex);
+        }
+    }
+
+    private static bool PipeExists(string pipeName)
+    {
+        try
+        {
+            return Directory.EnumerateFiles(@"\\.\pipe\", pipeName).Any();
+        }
+        catch
+        {
+            // If pipe enumeration is restricted on a system, fall back to ConnectAsync.
+            return true;
         }
     }
 }

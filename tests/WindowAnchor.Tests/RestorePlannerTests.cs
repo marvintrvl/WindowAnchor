@@ -1,3 +1,5 @@
+using System.Text;
+using System.Security.Cryptography;
 using System.Text.Json;
 using WindowAnchor.Models;
 using WindowAnchor.Services;
@@ -989,6 +991,112 @@ public class RestorePlannerTests
                 NormalRight = 800,
                 NormalBottom = 600
             });
+
+    [Fact]
+    public void Restore_plan_matches_whole_object_golden_fingerprint()
+    {
+        var primary = new MonitorInfo
+        {
+            MonitorId = "primary",
+            FriendlyName = "Primary",
+            DeviceName = @"\\.\DISPLAY1",
+            Index = 0,
+            WidthPixels = 1920,
+            HeightPixels = 1080,
+            BoundsLeft = 0,
+            BoundsTop = 0,
+            BoundsRight = 1920,
+            BoundsBottom = 1080,
+            WorkAreaLeft = 0,
+            WorkAreaTop = 0,
+            WorkAreaRight = 1920,
+            WorkAreaBottom = 1040,
+            Dpi = 96u,
+            IsPrimary = true
+        };
+        WindowRecord position = new()
+        {
+            ExecutablePath = @"C:\Apps\editor.exe",
+            ProcessName = "editor",
+            ClassName = "WindowClass",
+            TitleSnippet = "Quarterly notes",
+            MonitorId = primary.MonitorId,
+            MonitorIndex = primary.Index,
+            MonitorName = primary.FriendlyName,
+            SavedDpi = primary.Dpi,
+            NormalLeft = 10,
+            NormalTop = 20,
+            NormalRight = 810,
+            NormalBottom = 620
+        };
+        var entry = new WorkspaceEntry
+        {
+            EntryId = "entry-golden-1",
+            ExecutablePath = position.ExecutablePath,
+            ProcessName = position.ProcessName,
+            WindowClassName = position.ClassName,
+            MonitorId = position.MonitorId,
+            MonitorIndex = position.MonitorIndex,
+            MonitorName = position.MonitorName,
+            Position = position
+        };
+        var snapshot = new WorkspaceSnapshot
+        {
+            WorkspaceId = "workspace-golden-1",
+            Name = "Golden restore",
+            SavedAt = new DateTime(2026, 9, 6, 12, 0, 0, DateTimeKind.Utc),
+            MonitorFingerprint = "golden",
+            Monitors = [primary],
+            Entries = [entry]
+        };
+        LiveWindowIdentity live = WindowIdentityExtractor.FromLive(
+            new IntPtr(71),
+            7100,
+            new WindowRecord
+            {
+                ExecutablePath = @"C:\Apps\editor.exe",
+                ProcessName = "editor",
+                ClassName = "WindowClass",
+                TitleSnippet = "Quarterly notes",
+                MonitorId = primary.MonitorId,
+                MonitorIndex = primary.Index,
+                MonitorName = primary.FriendlyName,
+                SavedDpi = primary.Dpi,
+                NormalLeft = 10,
+                NormalTop = 20,
+                NormalRight = 810,
+                NormalBottom = 620
+            });
+
+        RestorePlan plan = RestorePlanner.Build(
+            snapshot,
+            new RestoreLiveInventory { Windows = [live] },
+            new RestoreMonitorTopology
+            {
+                IsExactMatch = true,
+                Monitors =
+                [
+                    new RestoreMonitor(
+                        primary.MonitorId,
+                        primary.Index,
+                        primary.BoundsLeft,
+                        primary.BoundsTop,
+                        primary.BoundsRight,
+                        primary.BoundsBottom,
+                        primary.Dpi,
+                        primary.IsPrimary,
+                        primary.WorkAreaLeft,
+                        primary.WorkAreaTop,
+                        primary.WorkAreaRight,
+                        primary.WorkAreaBottom)
+                ]
+            },
+            RestoreMode.AlignAndMinimize);
+
+        Assert.Equal(
+            "C7326F9C532FEA556CB745A3549E6E0CAB97AC96AD8BA9B3F545A434F9378B8C",
+            Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(plan.ToRedactedJson()))));
+    }
 
     private static RestoreMonitorTopology Topology(params RestoreMonitor[] monitors) => new()
     {

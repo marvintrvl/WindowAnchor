@@ -28,7 +28,7 @@ public static class AppLogger
     private const long MaxSizeBytes = 2 * 1024 * 1024;
 
     /// <summary>Minimum severity retained by the local log.</summary>
-    public static DiagnosticLogLevel MinimumLevel { get; set; } = DiagnosticLogLevel.Debug;
+    public static DiagnosticLogLevel MinimumLevel { get; set; } = DiagnosticLogLevel.Info;
 
     public static void Debug(string eventId, string message, params LogField[] fields) =>
         Write(DiagnosticLogLevel.Debug, eventId, message, null, fields);

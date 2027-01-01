@@ -172,7 +172,7 @@ public class AppSettings
     /// <summary>
     /// Minimum local log severity. Exported diagnostics are independently redacted by default.
     /// </summary>
-    public DiagnosticLogLevel DiagnosticLogLevel { get; set; } = DiagnosticLogLevel.Debug;
+    public DiagnosticLogLevel DiagnosticLogLevel { get; set; } = DiagnosticLogLevel.Info;
 
     // ── Keyboard shortcuts ────────────────────────────────────────────────
     public bool HotkeysEnabled { get; set; } = true;

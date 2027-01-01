@@ -15,24 +15,19 @@ public class JumpListService
     // Cache: extension (lower, with dot) → resolved handler exe path (lower)
     private readonly Dictionary<string, string> _handlerCache = new(StringComparer.OrdinalIgnoreCase);
 
-    // Snapshot cache: built once per snapshot call, keyed by lower exe path → list of file paths.
-    // Null means the cache has not been built yet for this snapshot pass.
+    // Cross-save cache: file path → (lastWriteTimeUtc, length, raw extracted paths before existence checks).
+    private readonly Dictionary<string, (DateTime LastWriteUtc, long Length, List<string> RawPaths)> _parsedFileCache =
+        new(StringComparer.OrdinalIgnoreCase);
+
+    // Snapshot cache mode: enabled once per snapshot pass; full directory indexes are built lazily
+    // only if a window misses the direct per-exe CRC-64 hash lookup.
+    private bool _snapshotCacheActive;
+    private bool _fullSnapshotIndexBuilt;
     private Dictionary<string, List<string>>? _snapshotCache;
-
-    // Direct exe cache: lazily populated during a snapshot pass.
-    // Keyed by lower exe path → files parsed from THAT App's own jump-list file
-    // (resolved via CRC-64/Jones AppID hash). More reliable than the handler-based
-    // cache for apps that are not the system default for their file types.
     private Dictionary<string, List<string>>? _directExeCache;
-
-    // Process-name cache: lazily built during a snapshot pass alongside the handler cache.
-    // Keyed by lower process name (no extension) → list of file paths.
-    // Used as a third-tier fallback when the registry handler lookup returns a wrapper
-    // exe (e.g. AppVLP.exe for Microsoft 365 Click-to-Run) instead of the real app.
     private Dictionary<string, List<string>>? _processNameCache;
 
     // Well-known mapping of file extension → process name (no .exe, lower-case).
-    // Used to build `_processNameCache` without relying on registry handler resolution.
     private static readonly Dictionary<string, string> ExtensionToProcessName =
         new(StringComparer.OrdinalIgnoreCase)
     {
@@ -56,147 +51,149 @@ public class JumpListService
         [".npp"]  = "notepad++",
     };
 
-    /// <summary>
-    /// Computes the CRC-64/Jones hash that Windows uses to name an app's
-    /// <c>.automaticDestinations-ms</c> file from its AppID.
-    /// For apps without an explicit AUMID the AppID defaults to the lowercase full exe path,
-    /// encoded as UTF-16 LE before hashing.
-    /// </summary>
     private static ulong ComputeAppIdHash(string appId) => JumpListAppIdHasher.Compute(appId);
 
     public JumpListService()
     {
-        _jumpListDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+        _jumpListDir = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
             @"Microsoft\Windows\Recent\AutomaticDestinations");
     }
 
     /// <summary>
-    /// Call once before starting a snapshot pass (e.g. before iterating windows).
-    /// Parses every jump-list file in the AutomaticDestinations folder exactly once and
-    /// builds an in-memory index keyed by handler exe path.  Subsequent calls to
-    /// <see cref="GetRecentFilesForApp"/> read from this index instead of hitting disk.
+    /// Prepares a per-snapshot cache session. The full <c>AutomaticDestinations</c> scan is
+    /// deferred until a window actually misses its direct per-executable CRC-64 Jump List lookup.
     /// </summary>
     public void BuildSnapshotCache()
     {
-        _snapshotCache   = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
-        _directExeCache  = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+        _snapshotCacheActive = true;
+        _fullSnapshotIndexBuilt = false;
+        _snapshotCache = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+        _directExeCache = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
         _processNameCache = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+    }
 
-        if (!Directory.Exists(_jumpListDir)) return;
+    private void EnsureFullSnapshotIndexBuilt()
+    {
+        if (_fullSnapshotIndexBuilt)
+            return;
+        _fullSnapshotIndexBuilt = true;
 
-        foreach (var jlFile in Directory.EnumerateFiles(_jumpListDir, "*.automaticDestinations-ms"))
+        if (!Directory.Exists(_jumpListDir))
+            return;
+
+        var handlerSets = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+        var processSets = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (string jlFile in Directory.EnumerateFiles(_jumpListDir, "*.automaticDestinations-ms"))
         {
-            foreach (var path in ParseJumpListFile(jlFile))
+            foreach (string path in ParseJumpListFileRaw(jlFile))
             {
                 string ext = Path.GetExtension(path);
-                if (string.IsNullOrEmpty(ext)) continue;
+                if (string.IsNullOrEmpty(ext))
+                    continue;
 
-                // ── Handler-based index (existing) ─────────────────────────────────────
-                // May resolve to a wrapper exe (e.g. AppVLP.exe for Click-to-Run Office)
-                // rather than the real process, but kept for non-Office apps.
                 string? handler = GetDefaultHandlerExe(ext);
                 if (handler != null)
                 {
-                    if (!_snapshotCache.TryGetValue(handler, out var hList))
+                    if (!handlerSets.TryGetValue(handler, out var hSet))
                     {
-                        hList = new List<string>();
-                        _snapshotCache[handler] = hList;
+                        hSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                        handlerSets[handler] = hSet;
+                        _snapshotCache![handler] = new List<string>();
                     }
-                    if (!hList.Contains(path, StringComparer.OrdinalIgnoreCase))
-                        hList.Add(path);
+                    if (hSet.Add(path))
+                        _snapshotCache![handler].Add(path);
                 }
 
-                // ── Process-name-based index (new) ─────────────────────────────────────
-                // Keyed by the canonical process name derived from the file extension,
-                // bypassing handler resolution entirely. Reliable for Office Click-to-Run
-                // where the registry handler is AppVLP.exe, not WINWORD.EXE.
                 if (ExtensionToProcessName.TryGetValue(ext, out string? procName))
                 {
-                    if (!_processNameCache.TryGetValue(procName, out var pList))
+                    if (!processSets.TryGetValue(procName, out var pSet))
                     {
-                        pList = new List<string>();
-                        _processNameCache[procName] = pList;
+                        pSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                        processSets[procName] = pSet;
+                        _processNameCache![procName] = new List<string>();
                     }
-                    if (!pList.Contains(path, StringComparer.OrdinalIgnoreCase))
-                        pList.Add(path);
+                    if (pSet.Add(path))
+                        _processNameCache![procName].Add(path);
                 }
             }
         }
     }
 
-    /// <summary>Releases the snapshot index built by <see cref="BuildSnapshotCache"/>.</summary>
+    /// <summary>Releases the snapshot index built for the current capture pass.</summary>
     public void ClearSnapshotCache()
     {
-        _snapshotCache    = null;
-        _directExeCache   = null;
+        _snapshotCacheActive = false;
+        _fullSnapshotIndexBuilt = false;
+        _snapshotCache = null;
+        _directExeCache = null;
         _processNameCache = null;
     }
 
     /// <summary>
-    /// Returns up to <paramref name="maxFiles"/> recently-opened file paths whose Windows default
-    /// handler matches <paramref name="executablePath"/>. Uses the pre-built snapshot cache when
-    /// available (O(1) lookup); falls back to a full disk scan otherwise.
-    /// <para>
-    /// Resolution order:
-    /// <list type="number">
-    ///   <item>Direct lookup — reads the jump-list file that belongs to this exact exe
-    ///     (via CRC-64 AppID hash). Works even when the exe is not the system default handler.</item>
-    ///   <item>Handler-based lookup — matches files whose default handler is this exe.</item>
-    /// </list>
-    /// </para>
+    /// Returns up to <paramref name="maxFiles"/> recently-opened file paths for <paramref name="executablePath"/>.
+    /// Resolution order is preserved: direct per-exe hash, handler index, then known process-name index.
     /// </summary>
-    public List<string> GetRecentFilesForApp(string executablePath, int maxFiles = 10)
-    {
-        string exeNorm   = executablePath.ToLowerInvariant();
-        string procName  = Path.GetFileNameWithoutExtension(exeNorm); // e.g. "winword"
+    public List<string> GetRecentFilesForApp(string executablePath, int maxFiles = 10) =>
+        GetRecentFilesForApp(executablePath, maxFiles, verifyExistence: true);
 
-        // Fast path: use pre-built cache
-        if (_snapshotCache != null)
+    internal List<string> GetRecentFilesForApp(string executablePath, int maxFiles, bool verifyExistence)
+    {
+        string exeNorm = executablePath.ToLowerInvariant();
+        string procName = Path.GetFileNameWithoutExtension(exeNorm);
+
+        if (_snapshotCacheActive)
         {
-            // 1. Direct per-exe jump-list lookup via CRC-64 AppID hash.
-            //    Works for non-default-handler apps (Notepad++, etc.).
+            // 1. Direct per-exe jump-list lookup via CRC-64 AppID hash (at most one file read).
             if (!_directExeCache!.TryGetValue(exeNorm, out var directFiles))
             {
-                directFiles = GetRecentFilesForExeDirect(executablePath, maxFiles);
+                directFiles = GetRecentFilesForExeDirectRaw(executablePath);
                 _directExeCache[exeNorm] = directFiles;
             }
-            if (directFiles.Count > 0)
-                return directFiles.Take(maxFiles).ToList();
+            List<string> directResult = FilterAndTake(directFiles, maxFiles, verifyExistence);
+            if (directResult.Count > 0)
+                return directResult;
+
+            // Only scan the full AutomaticDestinations directory when direct lookup produced no hit.
+            EnsureFullSnapshotIndexBuilt();
 
             // 2. Handler-based index (registry shell\open\command → exe path).
-            //    Works for most apps but fails for Office Click-to-Run because the
-            //    registry command starts with AppVLP.exe, not WINWORD.EXE.
-            if (_snapshotCache.TryGetValue(exeNorm, out var cached) && cached.Count > 0)
-                return cached.Take(maxFiles).ToList();
+            if (_snapshotCache!.TryGetValue(exeNorm, out var cached) && cached.Count > 0)
+            {
+                List<string> handlerResult = FilterAndTake(cached, maxFiles, verifyExistence);
+                if (handlerResult.Count > 0)
+                    return handlerResult;
+            }
 
-            // 3. Process-name-based index — bypasses handler resolution entirely.
-            //    Matches by known extension-to-process mappings (e.g. .docx → winword).
-            //    This is the reliable path for Office 365 / Click-to-Run installations.
+            // 3. Process-name-based index (reliable for Office Click-to-Run).
             if (_processNameCache!.TryGetValue(procName, out var byName) && byName.Count > 0)
-                return byName.Take(maxFiles).ToList();
+            {
+                List<string> byNameResult = FilterAndTake(byName, maxFiles, verifyExistence);
+                if (byNameResult.Count > 0)
+                    return byNameResult;
+            }
 
             return new List<string>();
         }
 
-        // Slow path fallback (no cache built — should not occur during normal snapshot flow)
+        // Fallback when called outside a snapshot cache session.
         var files = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (!Directory.Exists(_jumpListDir)) return files;
 
-        foreach (var jlFile in Directory.EnumerateFiles(_jumpListDir, "*.automaticDestinations-ms"))
+        foreach (string jlFile in Directory.EnumerateFiles(_jumpListDir, "*.automaticDestinations-ms"))
         {
-            foreach (var path in ParseJumpListFile(jlFile))
+            foreach (string path in ParseJumpListFileRaw(jlFile))
             {
                 string ext = Path.GetExtension(path);
                 if (string.IsNullOrEmpty(ext)) continue;
 
                 string? handler = GetDefaultHandlerExe(ext);
-                if (handler == null) continue;
-
-                if (!handler.Equals(exeNorm, StringComparison.OrdinalIgnoreCase)) continue;
-
-                if (!files.Contains(path, StringComparer.OrdinalIgnoreCase))
+                if (handler == null || !handler.Equals(exeNorm, StringComparison.OrdinalIgnoreCase)) continue;
+                if (verifyExistence && !PathExists(path)) continue;
+                if (seen.Add(path))
                     files.Add(path);
-
                 if (files.Count >= maxFiles) return files;
             }
         }
@@ -204,40 +201,31 @@ public class JumpListService
         return files;
     }
 
-    /// <summary>
-    /// Reads recent files directly from the jump-list file that belongs to the given executable,
-    /// computed via the CRC-64/Jones AppID hash (the same algorithm Windows shell uses to name
-    /// <c>.automaticDestinations-ms</c> files). This is reliable even when the exe is not the
-    /// system default handler for its file types (e.g. Notepad++ when Notepad is the default).
-    /// </summary>
-    public List<string> GetRecentFilesForExeDirect(string executablePath, int maxFiles = 10)
+    public List<string> GetRecentFilesForExeDirect(string executablePath, int maxFiles = 10) =>
+        FilterAndTake(GetRecentFilesForExeDirectRaw(executablePath), maxFiles, verifyExistence: true);
+
+    private List<string> GetRecentFilesForExeDirectRaw(string executablePath)
     {
-        ulong hash    = ComputeAppIdHash(executablePath.ToLowerInvariant());
+        ulong hash = ComputeAppIdHash(executablePath.ToLowerInvariant());
         string prefix = hash.ToString("x16");
         string jlPath = Path.Combine(_jumpListDir, prefix + ".automaticDestinations-ms");
-
         if (!File.Exists(jlPath)) return new List<string>();
-
-        return ParseJumpListFile(jlPath).Take(maxFiles).ToList();
+        return ParseJumpListFileRaw(jlPath);
     }
 
-    /// <summary>
-    /// Scans all jump-list files and returns every distinct file path found, regardless of which
-    /// application owns it. Useful when the caller wants to do its own matching.
-    /// </summary>
     public List<string> GetAllRecentFiles(int maxFiles = 100)
     {
         var files = new List<string>();
-
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (!Directory.Exists(_jumpListDir)) return files;
 
-        foreach (var jlFile in Directory.EnumerateFiles(_jumpListDir, "*.automaticDestinations-ms"))
+        foreach (string jlFile in Directory.EnumerateFiles(_jumpListDir, "*.automaticDestinations-ms"))
         {
-            foreach (var path in ParseJumpListFile(jlFile))
+            foreach (string path in ParseJumpListFileRaw(jlFile))
             {
-                if (!files.Contains(path, StringComparer.OrdinalIgnoreCase))
+                if (!PathExists(path)) continue;
+                if (seen.Add(path))
                     files.Add(path);
-
                 if (files.Count >= maxFiles) return files;
             }
         }
@@ -245,36 +233,33 @@ public class JumpListService
         return files;
     }
 
-    /// <summary>
-    /// Resolves the default handler exe for a file extension via the Windows registry
-    /// (<c>HKCR\.ext → ProgId → shell\open\command</c>), with per-session caching.
-    /// Returns the lower-invariant exe path, or <c>null</c> if unresolvable.
-    /// </summary>
     public string? GetDefaultHandlerExe(string extension)
     {
         if (_handlerCache.TryGetValue(extension, out string? cached)) return cached;
 
         string? result = null;
-
         try
         {
-            // Step 1: .ext → ProgId
-            // Prefer per-user override (HKCU) over machine-wide (HKCR)
-            string? progId =
-                Registry.CurrentUser.OpenSubKey($@"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\{extension}\UserChoice")
-                        ?.GetValue("ProgId") as string
-                ??
-                Registry.ClassesRoot.OpenSubKey(extension)?.GetValue(null) as string;
-
+            string? progId;
+            using (RegistryKey? userChoice = Registry.CurrentUser.OpenSubKey(
+                       $@"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\{extension}\UserChoice"))
+            {
+                progId = userChoice?.GetValue("ProgId") as string;
+            }
+            if (progId == null)
+            {
+                using RegistryKey? extKey = Registry.ClassesRoot.OpenSubKey(extension);
+                progId = extKey?.GetValue(null) as string;
+            }
             if (progId == null) goto Done;
 
-            // Step 2: ProgId → shell\open\command
-            string? cmd =
-                Registry.ClassesRoot.OpenSubKey($@"{progId}\shell\open\command")?.GetValue(null) as string;
-
+            string? cmd;
+            using (RegistryKey? cmdKey = Registry.ClassesRoot.OpenSubKey($@"{progId}\shell\open\command"))
+            {
+                cmd = cmdKey?.GetValue(null) as string;
+            }
             if (cmd == null) goto Done;
 
-            // Step 3: parse the exe path out of the command string (may be quoted, may have args)
             cmd = cmd.Trim();
             string rawExe;
             if (cmd.StartsWith('"'))
@@ -288,7 +273,6 @@ public class JumpListService
                 rawExe = space > 0 ? cmd[..space] : cmd;
             }
 
-            // Expand any environment variables (e.g. %ProgramFiles%)
             result = Environment.ExpandEnvironmentVariables(rawExe).ToLowerInvariant();
         }
         catch { /* Registry access may fail; leave result null */ }
@@ -298,70 +282,124 @@ public class JumpListService
         return result;
     }
 
-    /// <summary>
-    /// Opens a <c>.automaticDestinations-ms</c> file (an OLE compound document), copies it to a
-    /// temp file first because the shell locks the original, then extracts paths from all LNK streams.
-    /// </summary>
-    public List<string> ParseJumpListFile(string filePath)
+    public List<string> ParseJumpListFile(string filePath) =>
+        FilterAndTake(ParseJumpListFileRaw(filePath), int.MaxValue, verifyExistence: true);
+
+    private List<string> ParseJumpListFileRaw(string filePath)
     {
-        var files = new List<string>();
-        if (!File.Exists(filePath)) return files;
+        if (!File.Exists(filePath))
+            return new List<string>();
 
-        string tempPath = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString() + ".tmp");
+        FileInfo info;
+        try { info = new FileInfo(filePath); }
+        catch { return new List<string>(); }
 
+        if (_parsedFileCache.TryGetValue(filePath, out var cached) &&
+            cached.LastWriteUtc == info.LastWriteTimeUtc &&
+            cached.Length == info.Length)
+        {
+            return cached.RawPaths;
+        }
+
+        List<string> parsed = ReadJumpListEntriesDirect(filePath)
+            ?? ReadJumpListEntriesViaTempCopy(filePath);
+        _parsedFileCache[filePath] = (info.LastWriteTimeUtc, info.Length, parsed);
+        return parsed;
+    }
+
+    private List<string>? ReadJumpListEntriesDirect(string filePath)
+    {
+        try
+        {
+            using var stream = new FileStream(
+                filePath,
+                FileMode.Open,
+                FileAccess.Read,
+                FileShare.ReadWrite | FileShare.Delete);
+            using var root = RootStorage.Open(stream, StorageModeFlags.None);
+            return ExtractPathsFromStorage(root);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+        catch
+        {
+            return new List<string>();
+        }
+    }
+
+    private List<string> ReadJumpListEntriesViaTempCopy(string filePath)
+    {
+        string tempPath = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".tmp");
         try
         {
             File.Copy(filePath, tempPath, overwrite: true);
-
             using var root = RootStorage.OpenRead(tempPath);
-
-            foreach (var entry in root.EnumerateEntries())
-            {
-                // Skip the metadata stream; all other streams are LNK files named by hex index
-                if (entry.Name.Equals("DestList", StringComparison.OrdinalIgnoreCase)) continue;
-
-                try
-                {
-                    using var stream = root.OpenStream(entry.Name);
-                    byte[] data = new byte[stream.Length];
-                    stream.ReadExactly(data);
-
-                    string? path = ExtractPathFromLnk(data);
-                    if (!string.IsNullOrEmpty(path) &&
-                        (File.Exists(path) || Directory.Exists(path)) &&
-                        !files.Contains(path, StringComparer.OrdinalIgnoreCase))
-                    {
-                        files.Add(path);
-                    }
-                }
-                catch { /* Skip individual corrupt streams */ }
-            }
+            return ExtractPathsFromStorage(root);
         }
-        catch { /* Stream-level failures must not crash the service */ }
+        catch
+        {
+            return new List<string>();
+        }
         finally
         {
             try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
         }
+    }
 
+    private List<string> ExtractPathsFromStorage(RootStorage root)
+    {
+        var files = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in root.EnumerateEntries())
+        {
+            if (entry.Name.Equals("DestList", StringComparison.OrdinalIgnoreCase)) continue;
+            try
+            {
+                using var stream = root.OpenStream(entry.Name);
+                byte[] data = new byte[stream.Length];
+                stream.ReadExactly(data);
+
+                string? path = ExtractPathFromLnk(data);
+                if (!string.IsNullOrEmpty(path) && seen.Add(path))
+                    files.Add(path);
+            }
+            catch { /* Skip individual corrupt streams */ }
+        }
         return files;
     }
 
-    /// <summary>
-    /// Parses a raw LNK (Shell Link) binary blob and extracts the local file path.
-    /// Handles both ANSI (<c>LocalBasePath</c>) and Unicode (<c>LocalBasePathUnicode</c>) variants.
-    /// </summary>
+    private static List<string> FilterAndTake(List<string> rawPaths, int maxFiles, bool verifyExistence)
+    {
+        if (!verifyExistence)
+            return rawPaths.Count <= maxFiles ? new List<string>(rawPaths) : rawPaths.Take(maxFiles).ToList();
+
+        var result = new List<string>(Math.Min(rawPaths.Count, maxFiles));
+        foreach (string path in rawPaths)
+        {
+            if (!PathExists(path)) continue;
+            result.Add(path);
+            if (result.Count >= maxFiles) break;
+        }
+        return result;
+    }
+
+    private static bool PathExists(string path)
+    {
+        try { return File.Exists(path) || Directory.Exists(path); }
+        catch { return false; }
+    }
+
     public string? ExtractPathFromLnk(byte[] data)
     {
-        // Shell Link Binary File Format — MS-SHLLINK
-        // Header: 76 bytes. Magic 0x4C at offset 0.
         if (data.Length < 76 || data[0] != 0x4C) return null;
 
         int flags = BitConverter.ToInt32(data, 20);
         bool hasLinkTargetIdList = (flags & 0x01) != 0;
-        bool hasLinkInfo         = (flags & 0x02) != 0;
+        bool hasLinkInfo = (flags & 0x02) != 0;
 
-        int offset = 76; // advance past the fixed-size header
-
+        int offset = 76;
         if (hasLinkTargetIdList)
         {
             if (data.Length < offset + 2) return null;
@@ -369,14 +407,12 @@ public class JumpListService
             offset += 2 + idListSize;
         }
 
-        if (!hasLinkInfo) return null;
-        if (data.Length < offset + 28) return null;
+        if (!hasLinkInfo || data.Length < offset + 28) return null;
 
-        int linkInfoSize         = BitConverter.ToInt32(data, offset);
-        int linkInfoHeaderSize   = BitConverter.ToInt32(data, offset + 4);  // 0x1C or 0x24+
-        int localBasePathOffset  = BitConverter.ToInt32(data, offset + 16); // ANSI
+        _ = BitConverter.ToInt32(data, offset);
+        int linkInfoHeaderSize = BitConverter.ToInt32(data, offset + 4);
+        int localBasePathOffset = BitConverter.ToInt32(data, offset + 16);
 
-        // Prefer Unicode path when available (LinkInfoHeaderSize >= 0x24 means Unicode offsets present)
         if (linkInfoHeaderSize >= 0x24 && data.Length >= offset + 32)
         {
             int unicodeOffset = BitConverter.ToInt32(data, offset + 28);
@@ -384,7 +420,6 @@ public class JumpListService
             {
                 int pathStart = offset + unicodeOffset;
                 int end = pathStart;
-                // null-terminated UTF-16LE: two consecutive zero bytes
                 while (end + 1 < data.Length && (data[end] != 0 || data[end + 1] != 0))
                     end += 2;
                 if (end > pathStart)
@@ -392,7 +427,6 @@ public class JumpListService
             }
         }
 
-        // Fall back to ANSI LocalBasePath
         if (localBasePathOffset != 0)
         {
             int pathStart = offset + localBasePathOffset;

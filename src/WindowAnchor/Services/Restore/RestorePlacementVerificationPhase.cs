@@ -60,6 +60,21 @@ internal sealed class RestorePlacementVerificationPhase
         // uncertain enter the bounded retry loop, so routine placements do not pay a delay.
         foreach (PlacementVerificationSession session in pending.Values.ToArray())
         {
+            if (session.State.PlacementAccessDenied)
+            {
+                var deniedEvaluation = new WindowPlacementEvaluation(
+                    WindowPlacementVerificationState.Unavailable,
+                    (int)Math.Ceiling(
+                        session.Policy.BaseTolerancePixels *
+                        Math.Max(session.State.PlanEntry.TargetPlacement.TargetDpi, 96u) / 96d),
+                    "Windows denied external window geometry control (elevated or protected process); " +
+                    "launch and virtual-desktop restoration can still complete.");
+                FinalizePlacementVerification(session, deniedEvaluation, context.Results);
+                pending.Remove(session.State.PlanEntry.EntryIndex);
+                ReportProgress(progress, session.State, totalPlacements, pending.Count);
+                continue;
+            }
+
             WindowPlacementEvaluation immediate = ObserveImmediateAcceptance(session);
             if (immediate.State != WindowPlacementVerificationState.Applied)
                 continue;

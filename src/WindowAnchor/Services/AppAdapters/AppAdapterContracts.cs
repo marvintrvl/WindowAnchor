@@ -41,4 +41,5 @@ internal interface IAppAdapter
     bool TryPlanLaunch(AppAdapterLaunchContext context, out RestoreLaunchDecision decision);
     IAppReadinessStrategy? ReadinessStrategy { get; }
     IWindowPlacementVerificationStrategy? PlacementVerificationStrategy { get; }
+    bool SupportsFreshLaunch(WorkspaceEntry entry) => false;
 }

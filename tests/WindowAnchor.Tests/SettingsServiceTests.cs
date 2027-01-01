@@ -14,6 +14,7 @@ public class SettingsServiceTests
         Assert.False(settings.ShowRestorePreview);
         Assert.False(settings.CreateRestoreCheckpoints);
         Assert.Equal(TemporaryDisplayRecoveryMode.Ask, settings.TemporaryDisplayRecoveryMode);
+        Assert.Equal(DiagnosticLogLevel.Info, settings.DiagnosticLogLevel);
         Assert.False(settings.EnableVirtualDesktopAssociation);
     }
 

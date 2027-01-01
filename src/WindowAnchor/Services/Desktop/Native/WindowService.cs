@@ -42,6 +42,10 @@ public class WindowService : IWindowInventory, IWindowMutation, IWorkspaceSwitch
         _virtualDesktops = virtualDesktops ?? new VirtualDesktopAssociationService();
     }
 
+    private bool _lastExplorerTabCaptureFailed;
+
+    public bool LastExplorerTabCaptureFailed => Volatile.Read(ref _lastExplorerTabCaptureFailed);
+
     /// <summary>
     /// Snapshots all visible top-level user windows.
     /// When <paramref name="monitors"/> is supplied (from
@@ -55,12 +59,20 @@ public class WindowService : IWindowInventory, IWindowMutation, IWorkspaceSwitch
         RequirePolicy(policy, WindowCandidatePolicy.CaptureCandidate);
         var records = new List<WindowRecord>();
 
-        // Build the Explorer session map once before iterating. Shell.Application exposes one
-        // automation object per tab, while the raw inventory exposes one top-level window.
-        IReadOnlyDictionary<IntPtr, ExplorerWindowSession> explorerSessions =
-            _explorerTabs.CaptureOpenWindows();
+        IReadOnlyList<ObservedWindow> rawWindows = _rawInventory.EnumerateWindows();
+        // Only pay the Explorer Shell.Application COM round-trip when an Explorer window is present.
+        IReadOnlyDictionary<IntPtr, ExplorerWindowSession>? explorerSessions = null;
+        if (rawWindows.Any(observed => WindowPolicyEvaluator.IsFileExplorerWindow(observed)))
+        {
+            explorerSessions = _explorerTabs.CaptureOpenWindows();
+            Volatile.Write(ref _lastExplorerTabCaptureFailed, _explorerTabs.LastCaptureFailed);
+        }
+        else
+        {
+            Volatile.Write(ref _lastExplorerTabCaptureFailed, false);
+        }
 
-        foreach (var observed in _rawInventory.EnumerateWindows())
+        foreach (var observed in rawWindows)
         {
             if (!TryIncludeWindow(observed, policy, out VirtualDesktopCaptureResult virtualDesktop))
                 continue;
@@ -231,81 +243,8 @@ public class WindowService : IWindowInventory, IWindowMutation, IWorkspaceSwitch
         };
     }
 
-    public void RestoreWindow(IntPtr hWnd, WindowRecord record)
-    {
-        var placement = new NativeMethodsWindow.WindowPlacement();
-        placement.Length = Marshal.SizeOf(typeof(NativeMethodsWindow.WindowPlacement));
-
-        // Get current placement to preserve flags
-        if (!NativeMethodsWindow.GetWindowPlacement(hWnd, ref placement))
-        {
-            AppLogger.Warn(
-                "window.placement_read_failed",
-                "Could not read a live window placement",
-                LogField.Public("hwnd", hWnd),
-                LogField.Public("errorCategory", "get_window_placement"));
-            return;
-        }
-
-        // ── DPI scaling ───────────────────────────────────────────────────────
-        // GetWindowPlacement coords are workspace coords which are DPI-relative.
-        // If the DPI has changed since save (different monitor DPI, user rescaled),
-        // scale the saved coordinates so the window lands at the correct size/position.
-        uint currentDpi = NativeMethodsWindow.GetDpiForWindow(hWnd);
-        uint savedDpi = record.SavedDpi > 0 ? record.SavedDpi : 96;
-
-        var savedRect = new NativeMethodsWindow.Rect
-        {
-            Left   = record.NormalLeft,
-            Top    = record.NormalTop,
-            Right  = record.NormalRight,
-            Bottom = record.NormalBottom
-        };
-
-        var targetRect = record.CoordinatesAreFinal
-            ? savedRect
-            : ScaleCoordsForDpi(savedRect, savedDpi, currentDpi);
-        if (record.CoordinatesRepresentVisibleBounds &&
-            NativeMethodsWindow.GetWindowRect(hWnd, out var currentOuter) &&
-            NativeMethodsWindow.DwmGetWindowAttribute(
-                hWnd,
-                NativeMethodsWindow.DWMWA_EXTENDED_FRAME_BOUNDS,
-                out NativeMethodsWindow.Rect currentVisible,
-                Marshal.SizeOf<NativeMethodsWindow.Rect>()) == 0)
-        {
-            targetRect = CompensateForVisibleFrame(targetRect, currentOuter, currentVisible);
-        }
-        if (!record.CoordinatesAreFinal && savedDpi != currentDpi)
-        {
-            AppLogger.Info(
-                "window.dpi_coordinates_scaled",
-                "Scaled saved window coordinates for a DPI change",
-                LogField.Public("savedDpi", savedDpi),
-                LogField.Public("currentDpi", currentDpi));
-        }
-
-        placement.ShowCmd = record.ShowCmd;
-        placement.RcNormalPosition.Left   = targetRect.Left;
-        placement.RcNormalPosition.Top    = targetRect.Top;
-        placement.RcNormalPosition.Right  = targetRect.Right;
-        placement.RcNormalPosition.Bottom = targetRect.Bottom;
-
-        // Spec: "Always set WINDOWPLACEMENT.length before EVERY P/Invoke call"
-        placement.Length = Marshal.SizeOf(typeof(NativeMethodsWindow.WindowPlacement));
-
-        bool success = NativeMethodsWindow.SetWindowPlacement(hWnd, ref placement);
-        if (!success)
-            AppLogger.Warn(
-                "window.placement_write_failed",
-                "Could not apply a saved window placement",
-                LogField.Public("hwnd", hWnd),
-                LogField.Public("errorCategory", "set_window_placement"));
-
-        // Spec: "If ShowCmd == 3 (maximized), also call ShowWindow(hwnd, 3)"
-        if (record.ShowCmd == 3)
-            NativeMethodsWindow.ShowWindow(hWnd, 3);
-        // Spec: preserved ShowCmd == 2 (minimized) — no ShowWindow needed, SetWindowPlacement handles it
-    }
+    public void RestoreWindow(IntPtr hWnd, WindowRecord record) =>
+        TryRestoreSingleWindow(hWnd, record, out _);
 
     /// <summary>
     /// Scales saved window coordinates when the DPI has changed between save and restore.
@@ -326,10 +265,16 @@ public class WindowService : IWindowInventory, IWindowMutation, IWorkspaceSwitch
     {
         RequirePolicy(policy, WindowCandidatePolicy.RestoreMatchCandidate);
         var result = new Dictionary<IntPtr, (uint Pid, WindowRecord Record)>();
-        IReadOnlyDictionary<IntPtr, ExplorerWindowSession> explorerSessions =
-            _explorerTabs.CaptureOpenWindows(useTabStripOrder: false);
+        IReadOnlyList<ObservedWindow> rawWindows = _rawInventory.EnumerateWindows();
+        List<MonitorInfo>? monitors = _rawInventory is WindowInventory
+            ? new MonitorService().GetCurrentMonitors()
+            : null;
+        IReadOnlyDictionary<IntPtr, ExplorerWindowSession>? explorerSessions =
+            rawWindows.Any(observed => WindowPolicyEvaluator.IsFileExplorerWindow(observed))
+                ? _explorerTabs.CaptureOpenWindows(useTabStripOrder: false)
+                : null;
 
-        foreach (var observed in _rawInventory.EnumerateWindows())
+        foreach (var observed in rawWindows)
         {
             if (!TryIncludeWindow(observed, policy, out VirtualDesktopCaptureResult virtualDesktop))
                 continue;
@@ -340,6 +285,17 @@ public class WindowService : IWindowInventory, IWindowMutation, IWorkspaceSwitch
                 observedVirtualDesktop: virtualDesktop);
             if (record == null)
                 continue;
+
+            if (monitors != null)
+            {
+                var mon = MonitorService.GetMonitorForWindow(observed.Hwnd, monitors);
+                if (mon != null)
+                {
+                    record.MonitorId = mon.MonitorId;
+                    record.MonitorIndex = mon.Index;
+                    record.MonitorName = mon.FriendlyName;
+                }
+            }
 
             result[observed.Hwnd] = (observed.ProcessId, record);
         }
@@ -399,13 +355,9 @@ public class WindowService : IWindowInventory, IWindowMutation, IWorkspaceSwitch
                 try { processName = process.ProcessName; }
                 catch { continue; }
 
-                string executablePath = "";
-                try { executablePath = process.MainModule?.FileName ?? ""; }
-                catch
-                {
-                    // Elevated, protected, and short-lived processes are expected here. The
-                    // process name still provides a conservative fallback identity.
-                }
+                // Use PROCESS_QUERY_LIMITED_INFORMATION instead of MainModule so elevated/system
+                // processes resolve cleanly without throwing dozens of Win32Exceptions per scan.
+                string executablePath = WindowInventory.QueryExecutablePath((uint)process.Id);
 
                 string appUserModelId = executablePath.Contains(
                     @"\WindowsApps\",
@@ -432,13 +384,142 @@ public class WindowService : IWindowInventory, IWindowMutation, IWorkspaceSwitch
     }
 
     /// <inheritdoc />
+    public bool TryGetWindowWithPid(
+        IntPtr hWnd,
+        WindowCandidatePolicy policy,
+        out (uint Pid, WindowRecord Record) window)
+    {
+        RequirePolicy(policy, WindowCandidatePolicy.RestoreMatchCandidate);
+        ObservedWindow? observed = _rawInventory.ObserveWindow(hWnd);
+        if (observed is null)
+        {
+            window = default;
+            return false;
+        }
+
+        if (!TryIncludeWindow(observed, policy, out VirtualDesktopCaptureResult virtualDesktop))
+        {
+            window = default;
+            return false;
+        }
+
+        IReadOnlyDictionary<IntPtr, ExplorerWindowSession>? explorerSessions =
+            WindowPolicyEvaluator.IsFileExplorerWindow(observed)
+                ? _explorerTabs.CaptureOpenWindows(useTabStripOrder: false)
+                : null;
+        WindowRecord? record = CaptureWindowRecord(
+            observed,
+            explorerSessions,
+            observedVirtualDesktop: virtualDesktop);
+        if (record is null)
+        {
+            window = default;
+            return false;
+        }
+
+        if (_rawInventory is WindowInventory)
+        {
+            var monitors = new MonitorService().GetCurrentMonitors();
+            var mon = MonitorService.GetMonitorForWindow(observed.Hwnd, monitors);
+            if (mon != null)
+            {
+                record.MonitorId = mon.MonitorId;
+                record.MonitorIndex = mon.Index;
+                record.MonitorName = mon.FriendlyName;
+            }
+        }
+
+        window = (observed.ProcessId, record);
+        return true;
+    }
+
+    /// <inheritdoc />
     public bool IsWindowAlive(IntPtr hWnd) => _rawInventory.IsWindowAlive(hWnd);
 
     /// <summary>
     /// Public alias for <see cref="RestoreWindow"/> — restores a single window to the
     /// position described by <paramref name="record"/>.
     /// </summary>
-    public void RestoreSingleWindow(IntPtr hWnd, WindowRecord record) => RestoreWindow(hWnd, record);
+    public void RestoreSingleWindow(IntPtr hWnd, WindowRecord record) =>
+        TryRestoreSingleWindow(hWnd, record, out _);
+
+    /// <inheritdoc />
+    public bool TryRestoreSingleWindow(IntPtr hWnd, WindowRecord record, out bool accessDenied)
+    {
+        accessDenied = false;
+        var placement = new NativeMethodsWindow.WindowPlacement();
+        placement.Length = Marshal.SizeOf(typeof(NativeMethodsWindow.WindowPlacement));
+
+        if (!NativeMethodsWindow.GetWindowPlacement(hWnd, ref placement))
+        {
+            int err = Marshal.GetLastWin32Error();
+            accessDenied = err == 5; // ERROR_ACCESS_DENIED (UIPI)
+            AppLogger.Warn(
+                "window.placement_read_failed",
+                "Could not read a live window placement",
+                LogField.Public("hwnd", hWnd),
+                LogField.Public("win32Error", err),
+                LogField.Public("errorCategory", accessDenied ? "access_denied" : "get_window_placement"));
+            return false;
+        }
+
+        uint currentDpi = NativeMethodsWindow.GetDpiForWindow(hWnd);
+        uint savedDpi = record.SavedDpi > 0 ? record.SavedDpi : 96;
+        var savedRect = new NativeMethodsWindow.Rect
+        {
+            Left = record.NormalLeft,
+            Top = record.NormalTop,
+            Right = record.NormalRight,
+            Bottom = record.NormalBottom
+        };
+
+        var targetRect = record.CoordinatesAreFinal
+            ? savedRect
+            : ScaleCoordsForDpi(savedRect, savedDpi, currentDpi);
+        if (record.CoordinatesRepresentVisibleBounds &&
+            NativeMethodsWindow.GetWindowRect(hWnd, out var currentOuter) &&
+            NativeMethodsWindow.DwmGetWindowAttribute(
+                hWnd,
+                NativeMethodsWindow.DWMWA_EXTENDED_FRAME_BOUNDS,
+                out NativeMethodsWindow.Rect currentVisible,
+                Marshal.SizeOf<NativeMethodsWindow.Rect>()) == 0)
+        {
+            targetRect = CompensateForVisibleFrame(targetRect, currentOuter, currentVisible);
+        }
+        if (!record.CoordinatesAreFinal && savedDpi != currentDpi)
+        {
+            AppLogger.Info(
+                "window.dpi_coordinates_scaled",
+                "Scaled saved window coordinates for a DPI change",
+                LogField.Public("savedDpi", savedDpi),
+                LogField.Public("currentDpi", currentDpi));
+        }
+
+        placement.ShowCmd = record.ShowCmd;
+        placement.RcNormalPosition.Left = targetRect.Left;
+        placement.RcNormalPosition.Top = targetRect.Top;
+        placement.RcNormalPosition.Right = targetRect.Right;
+        placement.RcNormalPosition.Bottom = targetRect.Bottom;
+        placement.Length = Marshal.SizeOf(typeof(NativeMethodsWindow.WindowPlacement));
+
+        bool success = NativeMethodsWindow.SetWindowPlacement(hWnd, ref placement);
+        if (!success)
+        {
+            int err = Marshal.GetLastWin32Error();
+            accessDenied = err == 5; // ERROR_ACCESS_DENIED (UIPI)
+            AppLogger.Warn(
+                "window.placement_write_failed",
+                "Could not apply a saved window placement",
+                LogField.Public("hwnd", hWnd),
+                LogField.Public("win32Error", err),
+                LogField.Public("errorCategory", accessDenied ? "access_denied" : "set_window_placement"));
+            return false;
+        }
+
+        if (record.ShowCmd == 3)
+            NativeMethodsWindow.ShowWindow(hWnd, 3);
+        return true;
+    }
 
     /// <summary>
     /// Moves the foreground window into its nearest current work area only when too little of its

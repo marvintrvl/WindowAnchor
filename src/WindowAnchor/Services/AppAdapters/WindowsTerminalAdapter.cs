@@ -40,6 +40,10 @@ internal sealed class WindowsTerminalAdapter : IAppAdapter
     public SavedWindowIdentity EnrichIdentity(WorkspaceEntry entry, SavedWindowIdentity identity) =>
         identity with { AppAdapterIdentity = Name };
 
+    public bool SupportsFreshLaunch(WorkspaceEntry entry) =>
+        entry.ProcessName.Equals("windowsterminal", StringComparison.OrdinalIgnoreCase) &&
+        entry.TerminalTabs.Count > 0;
+
     public bool TryPlanLaunch(AppAdapterLaunchContext context, out RestoreLaunchDecision decision)
     {
         var warnings = new List<RestorePlanIssue>();

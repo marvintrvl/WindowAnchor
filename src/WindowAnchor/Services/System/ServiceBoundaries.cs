@@ -34,6 +34,23 @@ public interface IWindowInventory
         Array.Empty<RunningApplicationIdentity>();
 
     /// <summary>
+    /// Observes one specific HWND under <paramref name="policy"/> without re-enumerating the entire
+    /// desktop when supported by the underlying inventory.
+    /// </summary>
+    bool TryGetWindowWithPid(
+        IntPtr hWnd,
+        WindowCandidatePolicy policy,
+        out (uint Pid, WindowRecord Record) window)
+    {
+        return GetWindowsWithPids(policy).TryGetValue(hWnd, out window);
+    }
+
+    /// <summary>
+    /// Returns whether the most recent Explorer tab COM enumeration failed.
+    /// </summary>
+    bool LastExplorerTabCaptureFailed => false;
+
+    /// <summary>
     /// Returns whether an HWND still exists, including when it is absent from the filtered
     /// user-window inventory because it became temporarily hidden or otherwise ineligible.
     /// </summary>
@@ -45,6 +62,17 @@ public interface IWindowMutation
 {
     /// <summary>Restores one live window to a saved placement.</summary>
     void RestoreSingleWindow(IntPtr hWnd, WindowRecord record);
+
+    /// <summary>
+    /// Restores one live window and reports when Windows UIPI denied the placement write
+    /// (<c>ERROR_ACCESS_DENIED</c>) so elevated windows are treated as non-fatal unavailable geometry.
+    /// </summary>
+    bool TryRestoreSingleWindow(IntPtr hWnd, WindowRecord record, out bool accessDenied)
+    {
+        RestoreSingleWindow(hWnd, record);
+        accessDenied = false;
+        return true;
+    }
 
     /// <summary>Minimizes policy-selected windows except those in <paramref name="keep"/>.</summary>
     int MinimizeUserWindowsExcept(WindowCandidatePolicy policy, HashSet<IntPtr> keep);
