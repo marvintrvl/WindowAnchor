@@ -14,7 +14,8 @@ namespace WindowAnchor.UI;
 internal sealed record SaveWorkspaceRefreshSnapshot(
     List<(MonitorInfo Monitor, List<WindowRecord> Windows)> WindowData,
     IReadOnlyList<Services.VirtualDesktopInfo> Desktops,
-    bool ExplorerTabCaptureWarning);
+    bool ExplorerTabCaptureWarning,
+    Services.ExplorerCaptureSummary? ExplorerCaptureSummary = null);
 
 public partial class SaveWorkspaceDialog : FluentWindow
 {
@@ -108,7 +109,8 @@ public partial class SaveWorkspaceDialog : FluentWindow
         Services.SettingsService? settingsService,
         IReadOnlyList<Services.VirtualDesktopInfo>? desktops,
         bool explorerTabCaptureWarning,
-        Func<Task<SaveWorkspaceRefreshSnapshot>>? refreshCallback)
+        Func<Task<SaveWorkspaceRefreshSnapshot>>? refreshCallback,
+        Services.ExplorerCaptureSummary? explorerCaptureSummary = null)
     {
         InitializeComponent();
 
@@ -118,14 +120,31 @@ public partial class SaveWorkspaceDialog : FluentWindow
         if (refreshCallback is not null)
             RefreshWindowsButton.Visibility = Visibility.Visible;
 
-        ExplorerTabWarningBanner.Visibility = explorerTabCaptureWarning
-            ? Visibility.Visible
-            : Visibility.Collapsed;
+        ApplyExplorerTabWarning(explorerTabCaptureWarning, explorerCaptureSummary);
 
         _monitorGroups.AddRange(BuildGroups(windowData, settingsService, desktops));
 
         WindowGroupList.ItemsSource = _monitorGroups;
         Loaded += (_, _) => WorkspaceNameInput.Focus();
+    }
+
+    internal static string FormatExplorerTabWarning(Services.ExplorerCaptureSummary? summary) =>
+        summary?.Status switch
+        {
+            Services.ExplorerCaptureStatus.Initializing =>
+                "One or more File Explorer windows are still loading their tabs. Wait a moment and click Refresh to capture all tabs.",
+            Services.ExplorerCaptureStatus.Partial =>
+                $"Some File Explorer tabs or windows could not be read completely ({summary.CapturedWindowCount}/{summary.ExpectedWindowCount} windows). Click Refresh to try again, or save with partial metadata.",
+            _ =>
+                "File Explorer tabs could not be read right now. Window positions will still be saved, or click Refresh to try again."
+        };
+
+    private void ApplyExplorerTabWarning(bool warning, Services.ExplorerCaptureSummary? summary)
+    {
+        bool show = warning || summary is { HasWarning: true };
+        ExplorerTabWarningBanner.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        if (show)
+            ExplorerTabWarningText.Text = FormatExplorerTabWarning(summary);
     }
 
     internal static List<MonitorWindowGroup> BuildGroups(
@@ -296,9 +315,7 @@ public partial class SaveWorkspaceDialog : FluentWindow
             _monitorGroups.AddRange(nextGroups);
             WindowGroupList.ItemsSource = null;
             WindowGroupList.ItemsSource = _monitorGroups;
-            ExplorerTabWarningBanner.Visibility = refreshed.ExplorerTabCaptureWarning
-                ? Visibility.Visible
-                : Visibility.Collapsed;
+            ApplyExplorerTabWarning(refreshed.ExplorerTabCaptureWarning, refreshed.ExplorerCaptureSummary);
         }
         finally
         {

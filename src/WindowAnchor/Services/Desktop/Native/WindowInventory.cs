@@ -38,7 +38,8 @@ public sealed record ObservedWindow(
     IntPtr TaskSwitcherRepresentativeHwnd = default,
     WindowBounds? VisibleBounds = null,
     uint CloakState = 0,
-    IntPtr TaskProxyOwnerHwnd = default);
+    IntPtr TaskProxyOwnerHwnd = default,
+    bool IsMinimized = false);
 
 /// <summary>Named product policy applied to raw native window observations.</summary>
 public enum WindowCandidatePolicy
@@ -216,6 +217,7 @@ public sealed class WindowInventory : IRawWindowInventory
         WindowBounds? bounds = null;
         if (NativeMethodsWindow.GetWindowRect(hWnd, out var rect))
             bounds = new WindowBounds(rect.Left, rect.Top, rect.Right, rect.Bottom);
+        bool isMinimized = NativeMethodsWindow.IsIconic(hWnd);
         WindowBounds? visibleBounds = null;
         if (NativeMethodsWindow.DwmGetWindowAttribute(
                 hWnd,
@@ -292,7 +294,8 @@ public sealed class WindowInventory : IRawWindowInventory
             rootOwnerHwnd,
             taskSwitcherRepresentativeHwnd,
             visibleBounds,
-            cloakState);
+            cloakState,
+            IsMinimized: isMinimized);
     }
 
     internal static string QueryExecutablePath(uint processId)
@@ -355,15 +358,16 @@ public static class WindowPolicyEvaluator
              IsPrimaryTaskWindow(window with { OwnerHwnd = IntPtr.Zero }, isShellChrome));
         bool isInteractiveRisk = IsInteractiveRisk(window, isShellChrome);
 
+        bool isFileExplorer = IsFileExplorerWindow(window);
         return policy switch
         {
             WindowCandidatePolicy.CaptureCandidate or WindowCandidatePolicy.RestoreMatchCandidate =>
-                isCaptureTask && IsLayoutCandidate(window, allowEmptyTitle: IsFileExplorerWindow(window)),
+                isCaptureTask && IsLayoutCandidate(window, allowEmptyTitle: isFileExplorer, allowCompactBounds: isFileExplorer),
 
             WindowCandidatePolicy.SwitchCloseCandidate =>
                 !isOwnWindow &&
                 isPrimaryTaskWindow &&
-                IsLayoutCandidate(window),
+                IsLayoutCandidate(window, allowCompactBounds: isFileExplorer),
 
             // Safe-switch preflight is deliberately conservative: owned dialogs, untitled
             // transients, and small utility windows remain visible to risk detection. Product UI,
@@ -375,7 +379,7 @@ public static class WindowPolicyEvaluator
             WindowCandidatePolicy.MinimizeCandidate =>
                 !isOwnWindow &&
                 isPrimaryTaskWindow &&
-                IsLayoutCandidate(window),
+                IsLayoutCandidate(window, allowCompactBounds: isFileExplorer),
 
             _ => throw new ArgumentOutOfRangeException(nameof(policy), policy, null)
         };
@@ -446,11 +450,17 @@ public static class WindowPolicyEvaluator
         window.ClassName == NativeMethodsExplorer.ExplorerWindowClass &&
         ProcessIdentityNormalizer.Normalize(window.ProcessName) == "explorer";
 
-    private static bool IsLayoutCandidate(ObservedWindow window, bool allowEmptyTitle = false)
+    private static bool IsLayoutCandidate(
+        ObservedWindow window,
+        bool allowEmptyTitle = false,
+        bool allowCompactBounds = false)
     {
         if (!allowEmptyTitle && string.IsNullOrWhiteSpace(window.Title))
             return false;
-        if (window.Bounds is { } bounds && (bounds.Width < 100 || bounds.Height < 100))
+        // Minimized windows report iconic GetWindowRect bounds (~160x28 px) while their real
+        // restored rectangle lives in WINDOWPLACEMENT.rcNormalPosition.
+        if (!allowCompactBounds && !window.IsMinimized &&
+            window.Bounds is { } bounds && (bounds.Width < 100 || bounds.Height < 100))
             return false;
         return true;
     }

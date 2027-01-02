@@ -6,6 +6,29 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [1.8.0.2] - 2027-01-02
+
+### Added
+- **Opt-in File Explorer Session Protection (WA-F002–WA-F006)** — Added automatic Explorer
+  session autosave (`explorer-recovery/`, isolated from named workspaces and Undo checkpoints) with
+  last-known-good protection, pinning, bounded retention (20 snapshots / 7 days / 50 MB),
+  Pause/Resume, Clear history, on-demand tray recovery, restart detection with dismissible offer,
+  and a compact **Explorer Recovery History** dialog in **Settings → Restore & Switching**.
+- **Explorer Capture Completeness Gate (WA-F001)** — Replaced the static boolean capture flag
+  with `ExplorerCaptureSummary` (`Complete`, `Empty`, `Partial`, `Unavailable`, `Initializing`),
+  cross-checking eligible native `CabinetWClass` windows and `ShellTabWindowClass` counts against
+  `Shell.Application.Windows()`.
+
+### Fixed
+- **Minimized windows & compact Explorer windows omitted from Save Workspace (#24)** — Exempted
+  minimized windows (`IsIconic`) and genuine File Explorer windows from the `< 100 px`
+  `GetWindowRect` size filter while keeping `ShowCmd` and restored `rcNormalPosition` intact.
+- **Degraded `Shell.Application.Windows()` silently dropping tabs (#24)** — Unmatched native
+  Explorer windows and tabs are now reported explicitly with exact unmatched native tab counts
+  (`WindowMissingFromShell` / `TabCountMismatch`) and mark the capture `Partial`.
+- **Inactive virtual desktop Explorer library tab warnings** — Skipped UIA `TabItem` ordering for
+  Shell-cloaked (inactive desktop) Explorer windows on Windows 11 26H2 where UIA returns 0 items.
+
 ## [1.8.0.1] - 2027-01-01
 
 ### Fixed

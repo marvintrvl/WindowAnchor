@@ -517,7 +517,8 @@ internal static class SettingsSchemaMigrator
             [7] = _ => { },
             [8] = _ => { },
             [9] = MigrateV9ToV10,
-            [10] = MigrateV10ToV11
+            [10] = MigrateV10ToV11,
+            [11] = MigrateV11ToV12
         };
         bool migrated = JsonMigrationPipeline.Apply(
             root,
@@ -653,6 +654,12 @@ internal static class SettingsSchemaMigrator
     {
         // Existing users must actively choose virtual-desktop moves after upgrade.
         root["enableVirtualDesktopAssociation"] = false;
+    }
+
+    private static void MigrateV11ToV12(JsonObject root)
+    {
+        // Explorer session autosave is opt-in so upgrades never start background monitoring silently.
+        root["explorerSessionProtectionEnabled"] = false;
     }
 
     private static WorkspaceSnapshot? ResolveByName(

@@ -204,7 +204,10 @@ public class WorkspaceService : IAsyncDisposable
     /// <summary>Returns the current monitor fingerprint (hash of the connected display configuration).</summary>
     public string GetCurrentMonitorFingerprint() => _monitorInventory.GetCurrentMonitorFingerprint();
 
-    /// <summary>True when the last window preview/capture observed an Explorer tab COM failure.</summary>
+    /// <summary>Completeness summary from the last window preview/capture Explorer observation.</summary>
+    internal ExplorerCaptureSummary? LastExplorerCaptureSummary => _windowInventory.LastExplorerCaptureSummary;
+
+    /// <summary>True when the last window preview/capture observed an unavailable or incomplete Explorer tab read.</summary>
     internal bool LastExplorerTabCaptureFailed => _windowInventory.LastExplorerTabCaptureFailed;
 
     /// <summary>

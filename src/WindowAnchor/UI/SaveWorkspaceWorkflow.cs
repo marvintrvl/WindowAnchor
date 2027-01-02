@@ -47,7 +47,8 @@ internal sealed class SaveWorkspaceWorkflow
             _settingsService,
             initial.Desktops,
             initial.ExplorerTabCaptureWarning,
-            LoadPreviewAsync);
+            LoadPreviewAsync,
+            initial.ExplorerCaptureSummary);
         if (owner != null)
             dialog.Owner = owner;
         if (dialog.ShowDialog() != true)
@@ -149,8 +150,9 @@ internal sealed class SaveWorkspaceWorkflow
                 List<(MonitorInfo Monitor, List<WindowRecord> Windows)> windows =
                     _workspaceService.GetWindowPreviewForDialog();
                 IReadOnlyList<VirtualDesktopInfo> desktops = VirtualDesktopCatalog.Read();
+                ExplorerCaptureSummary? explorerSummary = _workspaceService.LastExplorerCaptureSummary;
                 bool explorerWarning = _workspaceService.LastExplorerTabCaptureFailed;
-                return new SaveWorkspaceRefreshSnapshot(windows, desktops, explorerWarning);
+                return new SaveWorkspaceRefreshSnapshot(windows, desktops, explorerWarning, explorerSummary);
             });
         }
         catch (Exception ex)

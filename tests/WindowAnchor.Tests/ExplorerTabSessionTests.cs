@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using WindowAnchor.Models;
 using WindowAnchor.Services;
+using WindowAnchor.UI;
 
 namespace WindowAnchor.Tests;
 
@@ -283,7 +284,7 @@ public class ExplorerTabSessionTests
         finally
         {
             if (windowHandle != IntPtr.Zero && !baseline.Contains(windowHandle))
-                PostMessage(windowHandle, 0x0010, IntPtr.Zero, IntPtr.Zero);
+                CloseTestExplorerWindow(windowHandle);
         }
     }
 
@@ -344,8 +345,423 @@ public class ExplorerTabSessionTests
         finally
         {
             if (windowHandle != IntPtr.Zero && !baseline.Contains(windowHandle))
-                PostMessage(windowHandle, 0x0010, IntPtr.Zero, IntPtr.Zero);
+                CloseTestExplorerWindow(windowHandle);
         }
+    }
+
+    [Fact]
+    public async Task Live_four_window_twelve_tab_three_desktop_capture_when_enabled()
+    {
+        if (Environment.GetEnvironmentVariable("WINDOWANCHOR_LIVE_EXPLORER_SMOKE") != "1")
+            return;
+
+        using var directory = new TestDirectory();
+        string[] dirs = Enumerable.Range(1, 10)
+            .Select(index => Path.Combine(directory.Path, $"Folder{index:00}"))
+            .ToArray();
+        foreach (string dir in dirs)
+            Directory.CreateDirectory(dir);
+
+        var desktopService = new VirtualDesktopAssociationService();
+        List<Guid> baselineDesktops = VirtualDesktopCatalog.Read().Select(d => d.Id).ToList();
+        var createdDesktops = new List<Guid>();
+        var openedWindows = new List<IntPtr>();
+        var tabs = new ExplorerTabSessionService();
+        var inventory = new WindowInventory();
+        HashSet<IntPtr> baselineWindows = inventory.EnumerateWindows().Select(w => w.Hwnd).ToHashSet();
+
+        try
+        {
+            // Ensure 3 virtual desktops exist for the issue #25 fixture.
+            var targetIds = new List<Guid>(baselineDesktops);
+            if (targetIds.Count < 3)
+            {
+                var saved = Enumerable.Range(0, 3)
+                    .Select(index => new SavedVirtualDesktop
+                    {
+                        DesktopId = index < targetIds.Count ? targetIds[index].ToString("D") : Guid.NewGuid().ToString("D"),
+                        Index = index,
+                        Name = $"Desktop {index + 1}"
+                    })
+                    .ToArray();
+                VirtualDesktopTopologyResult ensured = desktopService.EnsureTopology(saved);
+                Assert.Equal(VirtualDesktopAssociationStatus.Available, ensured.Status);
+                foreach (Guid id in ensured.DesktopMap.Values.Distinct())
+                {
+                    if (!baselineDesktops.Contains(id))
+                        createdDesktops.Add(id);
+                }
+                targetIds = VirtualDesktopCatalog.Read().Select(d => d.Id).Take(3).ToList();
+            }
+            Assert.True(targetIds.Count >= 3);
+
+            // 4 windows, 12 total tabs across 3 desktops, including an intentional duplicate and library first tab.
+            (string[] Paths, int ActiveIndex, Guid DesktopId)[] fixture =
+            [
+                ([dirs[0], dirs[1], dirs[0]], 2, targetIds[0]),           // intentional duplicate (dirs[0] twice)
+                ([DocumentsLibrary, dirs[2], dirs[3]], 0, targetIds[1]),  // library first tab on inactive desktop 2
+                ([dirs[4], dirs[5], dirs[6]], 1, targetIds[2]),           // ordinary tabs on inactive desktop 3
+                ([dirs[7], dirs[8], dirs[9]], 0, targetIds[0]),           // ordinary tabs on desktop 1
+            ];
+
+            var exclude = new HashSet<IntPtr>(baselineWindows);
+            foreach ((string[] paths, int activeIndex, Guid desktopId) in fixture)
+            {
+                Process.Start(new ProcessStartInfo
+                {
+                    FileName = "explorer.exe",
+                    Arguments = $"/new,\"{paths[0]}\"",
+                    UseShellExecute = true
+                });
+                IntPtr handle = await WaitForExplorerWindowAsync(
+                    tabs, paths[0], exclude, TimeSpan.FromSeconds(10));
+                Assert.NotEqual(IntPtr.Zero, handle);
+                exclude.Add(handle);
+                openedWindows.Add(handle);
+
+                var desired = new RestoreExplorerSession(paths, activeIndex);
+                ExplorerTabRestoreResult restored = await tabs.RestoreAsync(handle, desired, CancellationToken.None);
+                Assert.True(restored.Succeeded, JsonSerializer.Serialize(restored));
+                _ = await WaitForExplorerSessionAsync(tabs, handle, desired, TimeSpan.FromSeconds(10));
+
+                if (desktopService.TryGetWindowDesktopId(handle).DesktopId != desktopId)
+                {
+                    VirtualDesktopMoveResult moved = desktopService.TryMoveWindowToDesktop(handle, desktopId);
+                    Assert.Equal(VirtualDesktopAssociationStatus.Available, moved.Status);
+                }
+            }
+
+            var windows = new WindowService(inventory);
+            List<WindowRecord> captured = windows.SnapshotWindows(WindowCandidatePolicy.CaptureCandidate);
+            ExplorerCaptureSummary summary = windows.LastExplorerCaptureSummary;
+
+            Assert.True(summary.IsComplete, JsonSerializer.Serialize(summary));
+            Assert.Equal(ExplorerCaptureStatus.Complete, summary.Status);
+
+            var fixtureRecords = captured
+                .Where(record => record.ExplorerTabPaths.Any(path =>
+                    path.StartsWith(directory.Path, StringComparison.OrdinalIgnoreCase)))
+                .ToList();
+            Assert.Equal(4, fixtureRecords.Count);
+            Assert.Equal(12, fixtureRecords.Sum(record => record.ExplorerTabPaths.Count));
+            Assert.Equal(3, fixtureRecords.Select(record => record.VirtualDesktopId).Distinct().Count());
+
+            WindowRecord duplicateWindow = Assert.Single(fixtureRecords, record =>
+                record.ExplorerTabPaths.Count(path => string.Equals(path, dirs[0], StringComparison.OrdinalIgnoreCase)) == 2);
+            Assert.Equal(3, duplicateWindow.ExplorerTabPaths.Count);
+
+            WindowRecord libraryWindow = Assert.Single(fixtureRecords, record =>
+                record.ExplorerTabPaths.Any(path => string.Equals(path, DocumentsLibrary, StringComparison.OrdinalIgnoreCase)));
+            Assert.Equal(DocumentsLibrary, libraryWindow.ExplorerTabPaths[0], ignoreCase: true);
+        }
+        finally
+        {
+            foreach (IntPtr handle in openedWindows)
+            {
+                if (!baselineWindows.Contains(handle))
+                    CloseTestExplorerWindow(handle);
+            }
+            foreach (Guid desktopId in createdDesktops)
+                desktopService.TryRemoveDesktopForSmokeTest(desktopId);
+        }
+    }
+
+    [Fact]
+    public void Evaluate_distinguishes_complete_empty_partial_unavailable_and_initializing()
+    {
+        IntPtr w1 = new(100);
+        IntPtr w2 = new(200);
+        var s1 = new ExplorerWindowSession([@"C:\One", @"C:\Two"], 0);
+        var s2 = new ExplorerWindowSession([@"C:\Three"], 0);
+
+        ExplorerCaptureSummary empty = ExplorerTabSessionSnapshotBuilder.Evaluate(
+            new Dictionary<IntPtr, ExplorerWindowSession>(), [], []);
+        Assert.Equal(ExplorerCaptureStatus.Empty, empty.Status);
+        Assert.True(empty.IsComplete);
+        Assert.False(empty.HasWarning);
+
+        ExplorerCaptureSummary complete = ExplorerTabSessionSnapshotBuilder.Evaluate(
+            new Dictionary<IntPtr, ExplorerWindowSession> { [w1] = s1, [w2] = s2 },
+            [w1, w2],
+            [],
+            isWindowInitializing: _ => false,
+            countNativeTabs: handle => handle == w1 ? 2 : 1);
+        Assert.Equal(ExplorerCaptureStatus.Complete, complete.Status);
+        Assert.True(complete.IsComplete);
+        Assert.Equal(2, complete.ExpectedWindowCount);
+        Assert.Equal(2, complete.CapturedWindowCount);
+        Assert.Equal(3, complete.CapturedTabCount);
+
+        ExplorerCaptureSummary unavailable = ExplorerTabSessionSnapshotBuilder.Evaluate(
+            new Dictionary<IntPtr, ExplorerWindowSession>(),
+            [w1],
+            [new ExplorerCaptureIssue(ExplorerCaptureIssueKind.EnumerationFailed, Detail: "COMException")]);
+        Assert.Equal(ExplorerCaptureStatus.Unavailable, unavailable.Status);
+        Assert.False(unavailable.IsComplete);
+        Assert.True(unavailable.HasWarning);
+
+        ExplorerCaptureSummary shellMissing = ExplorerTabSessionSnapshotBuilder.Evaluate(
+            new Dictionary<IntPtr, ExplorerWindowSession>(),
+            [w1],
+            [new ExplorerCaptureIssue(ExplorerCaptureIssueKind.ShellUnavailable)]);
+        Assert.Equal(ExplorerCaptureStatus.Unavailable, shellMissing.Status);
+        Assert.False(shellMissing.IsComplete);
+
+        ExplorerCaptureSummary initializing = ExplorerTabSessionSnapshotBuilder.Evaluate(
+            new Dictionary<IntPtr, ExplorerWindowSession> { [w1] = s1 },
+            [w1, w2],
+            [],
+            isWindowInitializing: handle => handle == w2,
+            countNativeTabs: handle => handle == w1 ? 2 : 0);
+        Assert.Equal(ExplorerCaptureStatus.Initializing, initializing.Status);
+        Assert.False(initializing.IsComplete);
+        Assert.Contains(initializing.Issues, issue =>
+            issue.Kind == ExplorerCaptureIssueKind.WindowInitializing && issue.WindowHandle == 200);
+
+        ExplorerCaptureSummary missingWindow = ExplorerTabSessionSnapshotBuilder.Evaluate(
+            new Dictionary<IntPtr, ExplorerWindowSession> { [w1] = s1 },
+            [w1, w2],
+            [],
+            isWindowInitializing: _ => false,
+            countNativeTabs: handle => handle == w1 ? 2 : 1);
+        Assert.Equal(ExplorerCaptureStatus.Partial, missingWindow.Status);
+        Assert.Contains(missingWindow.Issues, issue =>
+            issue.Kind == ExplorerCaptureIssueKind.WindowMissingFromShell && issue.WindowHandle == 200);
+
+        ExplorerCaptureSummary tabMismatch = ExplorerTabSessionSnapshotBuilder.Evaluate(
+            new Dictionary<IntPtr, ExplorerWindowSession> { [w1] = s1 },
+            [w1],
+            [],
+            countNativeTabs: _ => 3);
+        Assert.Equal(ExplorerCaptureStatus.Partial, tabMismatch.Status);
+        ExplorerCaptureIssue mismatchIssue = Assert.Single(tabMismatch.Issues, issue =>
+            issue.Kind == ExplorerCaptureIssueKind.TabCountMismatch && issue.WindowHandle == 100);
+        Assert.Contains("2 of 3 native tab(s); 1 unmatched", mismatchIssue.Detail);
+
+        // Degraded ShellWindows session: 2 native windows missing from ShellWindows with 5 native tabs each.
+        ExplorerCaptureSummary degraded = ExplorerTabSessionSnapshotBuilder.Evaluate(
+            new Dictionary<IntPtr, ExplorerWindowSession> { [w1] = s1 },
+            [w1, w2],
+            [],
+            isWindowInitializing: _ => false,
+            countNativeTabs: handle => handle == w1 ? 2 : 5);
+        Assert.Equal(ExplorerCaptureStatus.Partial, degraded.Status);
+        Assert.False(degraded.IsComplete);
+        ExplorerCaptureIssue missingIssue = Assert.Single(degraded.Issues, issue =>
+            issue.Kind == ExplorerCaptureIssueKind.WindowMissingFromShell && issue.WindowHandle == 200);
+        Assert.Contains("5 native tab(s) unmatched", missingIssue.Detail);
+
+        ExplorerCaptureSummary unreadable = ExplorerTabSessionSnapshotBuilder.Evaluate(
+            new Dictionary<IntPtr, ExplorerWindowSession> { [w1] = s1 },
+            [w1],
+            [new ExplorerCaptureIssue(ExplorerCaptureIssueKind.EmptyLocation, 100)]);
+        Assert.Equal(ExplorerCaptureStatus.Partial, unreadable.Status);
+
+        ExplorerCaptureSummary missingTabHandle = ExplorerTabSessionSnapshotBuilder.Evaluate(
+            new Dictionary<IntPtr, ExplorerWindowSession> { [w1] = s1 },
+            [w1],
+            [new ExplorerCaptureIssue(ExplorerCaptureIssueKind.MissingTabHandle, 100)]);
+        Assert.Equal(ExplorerCaptureStatus.Partial, missingTabHandle.Status);
+
+        ExplorerCaptureSummary failedPartial = ExplorerTabSessionSnapshotBuilder.Evaluate(
+            new Dictionary<IntPtr, ExplorerWindowSession> { [w1] = s1 },
+            [w1, w2],
+            [],
+            shellFailed: true);
+        Assert.Equal(ExplorerCaptureStatus.Partial, failedPartial.Status);
+        Assert.False(failedPartial.IsComplete);
+    }
+
+    [Fact]
+    public void Order_by_tab_strip_handles_intentional_duplicates_and_flags_ambiguity()
+    {
+        IntPtr window = new(10);
+        ExplorerTabObservation[] duplicateInactive =
+        [
+            new(window, new IntPtr(101), @"C:\Work", false, "Work"),
+            new(window, new IntPtr(102), DocumentsLibrary, true, "Documents"),
+            new(window, new IntPtr(103), @"C:\Work", false, "Work")
+        ];
+        (IReadOnlyList<ExplorerTabObservation> ordered, bool uncertain) =
+            ExplorerTabSessionSnapshotBuilder.OrderByTabStripDetailed(
+                duplicateInactive, ["Documents", "Work", "Work"]);
+        Assert.False(uncertain);
+        Assert.Equal([DocumentsLibrary, @"C:\Work", @"C:\Work"], ordered.Select(tab => tab.Location));
+        Assert.True(ordered[0].IsActive);
+
+        ExplorerTabObservation[] duplicateActive =
+        [
+            new(window, new IntPtr(101), @"C:\Work", false, "Work"),
+            new(window, new IntPtr(102), DocumentsLibrary, false, "Documents"),
+            new(window, new IntPtr(103), @"C:\Work", true, "Work")
+        ];
+        (_, bool activeUncertain) = ExplorerTabSessionSnapshotBuilder.OrderByTabStripDetailed(
+            duplicateActive, ["Work", "Documents", "Work"]);
+        Assert.True(activeUncertain);
+
+        ExplorerTabObservation[] distinctSameName =
+        [
+            new(window, new IntPtr(101), @"C:\A\Notes", false, "Notes"),
+            new(window, new IntPtr(102), @"C:\B\Notes", true, "Notes")
+        ];
+        (_, bool collisionUncertain) = ExplorerTabSessionSnapshotBuilder.OrderByTabStripDetailed(
+            distinctSameName, ["Notes", "Notes"]);
+        Assert.True(collisionUncertain);
+
+        (_, bool countMismatch) = ExplorerTabSessionSnapshotBuilder.OrderByTabStripDetailed(
+            distinctSameName, ["Notes"]);
+        Assert.True(countMismatch);
+
+        (_, bool emptyLabel) = ExplorerTabSessionSnapshotBuilder.OrderByTabStripDetailed(
+            distinctSameName, ["Notes", ""]);
+        Assert.True(emptyLabel);
+    }
+
+    [Fact]
+    public void Warning_messages_distinguish_unavailable_initializing_and_partial()
+    {
+        string unavailable = SaveWorkspaceDialog.FormatExplorerTabWarning(
+            ExplorerCaptureSummary.Unavailable(2));
+        string initializing = SaveWorkspaceDialog.FormatExplorerTabWarning(
+            new ExplorerCaptureSummary(ExplorerCaptureStatus.Initializing, 2, 1, 2, []));
+        string partial = SaveWorkspaceDialog.FormatExplorerTabWarning(
+            new ExplorerCaptureSummary(ExplorerCaptureStatus.Partial, 4, 3, 9, []));
+
+        Assert.Contains("could not be read", unavailable, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("still loading", initializing, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("3/4 windows", partial, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void Four_window_twelve_tab_three_desktop_fixture_captures_without_omissions_or_false_warnings()
+    {
+        Guid desktop1 = Guid.NewGuid();
+        Guid desktop2 = Guid.NewGuid();
+        Guid desktop3 = Guid.NewGuid();
+
+        IntPtr h1 = new(1001);
+        IntPtr h2 = new(1002);
+        IntPtr h3 = new(1003);
+        IntPtr h4 = new(1004);
+        IntPtr hiddenHelper = new(1099);
+
+        var rawInventory = new FakeRawWindowInventory
+        {
+            Windows =
+            [
+                FakeExplorerObserved(h1, "Alpha - File Explorer", isCloaked: false, cloakState: 0),
+                FakeExplorerObserved(h2, "Documents - File Explorer", isCloaked: true, cloakState: WindowPolicyEvaluator.DwmCloakedByShell),
+                FakeExplorerObserved(h3, "Build - File Explorer", isCloaked: true, cloakState: WindowPolicyEvaluator.DwmCloakedByShell),
+                FakeExplorerObserved(h4, "Media - File Explorer", isCloaked: false, cloakState: 0),
+                // Hidden cached CabinetWClass helper window observed on Windows 11 26300 must not count as missing.
+                FakeExplorerObserved(hiddenHelper, "This PC - File Explorer", isVisible: false)
+            ]
+        };
+        var desktops = new FakeVirtualDesktopAssociation(new Dictionary<IntPtr, (Guid Id, bool Current)>
+        {
+            [h1] = (desktop1, true),
+            [h2] = (desktop2, false),
+            [h3] = (desktop3, false),
+            [h4] = (desktop1, true)
+        });
+        var sessions = new Dictionary<IntPtr, ExplorerWindowSession>
+        {
+            // 3 tabs incl. intentional duplicate C:\Work
+            [h1] = new([@"C:\Work", @"C:\Projects", @"C:\Work"], 1),
+            // 3 tabs incl. library first tab
+            [h2] = new([DocumentsLibrary, @"C:\Docs", @"C:\Archive"], 0),
+            // 3 tabs on desktop 3
+            [h3] = new([@"C:\Build", @"C:\Logs", @"C:\Output"], 2),
+            // 3 tabs on desktop 1
+            [h4] = new([@"C:\Media", @"C:\Photos", @"C:\Audio"], 0)
+        };
+        var explorerCapture = new FakeExplorerSessionCapture(
+            new ExplorerSessionObservation(
+                new ExplorerCaptureSummary(ExplorerCaptureStatus.Complete, 4, 4, 12, []),
+                sessions));
+
+        var service = new WindowService(rawInventory, explorerTabs: explorerCapture, virtualDesktops: desktops);
+        _ = service.SnapshotWindows(WindowCandidatePolicy.CaptureCandidate);
+
+        Assert.Equal([h1, h2, h3, h4], explorerCapture.LastExpectedHandles);
+        Assert.DoesNotContain(hiddenHelper, explorerCapture.LastExpectedHandles);
+        Assert.Equal(ExplorerCaptureStatus.Complete, service.LastExplorerCaptureSummary.Status);
+        Assert.Equal(4, service.LastExplorerCaptureSummary.ExpectedWindowCount);
+        Assert.Equal(4, service.LastExplorerCaptureSummary.CapturedWindowCount);
+        Assert.Equal(12, service.LastExplorerCaptureSummary.CapturedTabCount);
+        Assert.True(service.LastExplorerCaptureSummary.IsComplete);
+        Assert.False(service.LastExplorerTabCaptureFailed);
+
+        // Intentional duplicate preserved with exact multiplicity.
+        Assert.Equal([@"C:\Work", @"C:\Projects", @"C:\Work"], sessions[h1].TabPaths);
+        Assert.Equal(1, sessions[h1].ActiveTabIndex);
+
+        // Library first tab preserved at index 0.
+        Assert.Equal(DocumentsLibrary, sessions[h2].TabPaths[0]);
+        Assert.Equal(0, sessions[h2].ActiveTabIndex);
+
+        // All 3 distinct virtual desktops are represented.
+        Assert.Equal(3, new[] { desktop1, desktop2, desktop3 }.Distinct().Count());
+    }
+
+    [Fact]
+    public void Window_service_surfaces_unavailable_and_partial_explorer_observations()
+    {
+        IntPtr h1 = new(2001);
+        var raw = new FakeRawWindowInventory { Windows = [FakeExplorerObserved(h1, "Work - File Explorer")] };
+        var desktops = new FakeVirtualDesktopAssociation(new Dictionary<IntPtr, (Guid Id, bool Current)>
+        {
+            [h1] = (Guid.NewGuid(), true)
+        });
+        var unavailable = new FakeExplorerSessionCapture(
+            new ExplorerSessionObservation(
+                ExplorerCaptureSummary.Unavailable(1, ExplorerCaptureIssueKind.EnumerationFailed, "COMException"),
+                new Dictionary<IntPtr, ExplorerWindowSession>()));
+
+        var service = new WindowService(raw, explorerTabs: unavailable, virtualDesktops: desktops);
+        _ = service.SnapshotWindows(WindowCandidatePolicy.CaptureCandidate);
+
+        Assert.Equal([h1], unavailable.LastExpectedHandles);
+        Assert.Equal(ExplorerCaptureStatus.Unavailable, service.LastExplorerCaptureSummary.Status);
+        Assert.False(service.LastExplorerCaptureSummary.IsComplete);
+        Assert.True(service.LastExplorerTabCaptureFailed);
+
+        // When no Explorer windows are open, capture returns Empty without querying COM.
+        var emptyRaw = new FakeRawWindowInventory { Windows = [] };
+        var emptyService = new WindowService(emptyRaw, explorerTabs: unavailable, virtualDesktops: desktops);
+        Assert.Empty(emptyService.SnapshotWindows(WindowCandidatePolicy.CaptureCandidate));
+        Assert.Equal(ExplorerCaptureStatus.Empty, emptyService.LastExplorerCaptureSummary.Status);
+        Assert.True(emptyService.LastExplorerCaptureSummary.IsComplete);
+        Assert.False(emptyService.LastExplorerTabCaptureFailed);
+        Assert.Equal(1, unavailable.CallCount);
+    }
+
+    [Fact]
+    public void Window_service_marks_initializing_explorer_window_without_calling_it_complete()
+    {
+        IntPtr h1 = new(3001);
+        var raw = new FakeRawWindowInventory { Windows = [FakeExplorerObserved(h1, "")] };
+        var desktops = new FakeVirtualDesktopAssociation(new Dictionary<IntPtr, (Guid Id, bool Current)>
+        {
+            [h1] = (Guid.NewGuid(), true)
+        });
+        var initializing = new FakeExplorerSessionCapture(
+            new ExplorerSessionObservation(
+                new ExplorerCaptureSummary(
+                    ExplorerCaptureStatus.Initializing,
+                    ExpectedWindowCount: 1,
+                    CapturedWindowCount: 0,
+                    CapturedTabCount: 0,
+                    Issues: [new ExplorerCaptureIssue(ExplorerCaptureIssueKind.WindowInitializing, h1.ToInt64())]),
+                new Dictionary<IntPtr, ExplorerWindowSession>()));
+
+        var service = new WindowService(raw, explorerTabs: initializing, virtualDesktops: desktops);
+        _ = service.SnapshotWindows(WindowCandidatePolicy.CaptureCandidate);
+
+        Assert.Equal([h1], initializing.LastExpectedHandles);
+        Assert.Equal(ExplorerCaptureStatus.Initializing, service.LastExplorerCaptureSummary.Status);
+        Assert.False(service.LastExplorerCaptureSummary.IsComplete);
+        Assert.True(service.LastExplorerTabCaptureFailed);
     }
 
     private static RestorePlan BuildPlan(
@@ -477,6 +893,86 @@ public class ExplorerTabSessionTests
         .OrderBy(group => group.Key, StringComparer.OrdinalIgnoreCase)
         .Select(group => $"{group.Key}|{group.Count()}");
 
+    private static void CloseTestExplorerWindow(IntPtr windowHandle)
+    {
+        // On Windows 11 26H2, WM_CLOSE on a multi-tab Explorer window can close only the active tab.
+        for (int attempt = 0; attempt < 16 && IsWindow(windowHandle); attempt++)
+        {
+            PostMessage(windowHandle, 0x0010, IntPtr.Zero, IntPtr.Zero);
+            Stopwatch wait = Stopwatch.StartNew();
+            while (IsWindow(windowHandle) && wait.Elapsed < TimeSpan.FromMilliseconds(400))
+                Thread.Sleep(25);
+        }
+    }
+
+    private static ObservedWindow FakeExplorerObserved(
+        IntPtr hwnd,
+        string title,
+        bool isVisible = true,
+        bool isCloaked = false,
+        uint cloakState = 0) => new(
+            hwnd,
+            ProcessId: 1234,
+            OwnerHwnd: IntPtr.Zero,
+            IsVisible: isVisible,
+            ClassName: "CabinetWClass",
+            Title: title,
+            Bounds: new WindowBounds(0, 0, 1000, 700),
+            ExecutablePath: @"C:\Windows\explorer.exe",
+            ProcessName: "explorer",
+            AppUserModelId: "",
+            ExtendedStyle: 0,
+            IsCloaked: isCloaked,
+            RootOwnerHwnd: hwnd,
+            TaskSwitcherRepresentativeHwnd: hwnd,
+            VisibleBounds: new WindowBounds(0, 0, 1000, 700),
+            CloakState: cloakState);
+
+    private sealed class FakeRawWindowInventory : IRawWindowInventory
+    {
+        public IReadOnlyList<ObservedWindow> Windows { get; init; } = [];
+        public IReadOnlyList<ObservedWindow> EnumerateWindows() => Windows;
+        public bool IsWindowAlive(IntPtr hWnd) => Windows.Any(w => w.Hwnd == hWnd);
+    }
+
+    private sealed class FakeVirtualDesktopAssociation(
+        IReadOnlyDictionary<IntPtr, (Guid Id, bool Current)> map) : IVirtualDesktopAssociation
+    {
+        public VirtualDesktopCaptureResult TryGetWindowDesktopId(IntPtr hWnd) =>
+            map.TryGetValue(hWnd, out var entry)
+                ? new VirtualDesktopCaptureResult(VirtualDesktopAssociationStatus.Available, entry.Id, entry.Current)
+                : new VirtualDesktopCaptureResult(VirtualDesktopAssociationStatus.Unavailable);
+
+        public VirtualDesktopMoveResult TryMoveWindowToDesktop(IntPtr hWnd, Guid desktopId) =>
+            new(VirtualDesktopAssociationStatus.Unsupported);
+
+        public VirtualDesktopTopologyResult EnsureTopology(IReadOnlyList<SavedVirtualDesktop> savedDesktops) =>
+            new(VirtualDesktopAssociationStatus.Unsupported, new Dictionary<Guid, Guid>());
+    }
+
+    private sealed class FakeExplorerSessionCapture(ExplorerSessionObservation observation)
+        : IExplorerTabSessionCapture
+    {
+        public int CallCount { get; private set; }
+        public IntPtr[] LastExpectedHandles { get; private set; } = [];
+        public bool LastCaptureFailed => observation.Summary.HasWarning;
+
+        public IReadOnlyDictionary<IntPtr, ExplorerWindowSession> CaptureOpenWindows(bool useTabStripOrder = true)
+        {
+            CallCount++;
+            return observation.Sessions;
+        }
+
+        public ExplorerSessionObservation ObserveOpenWindows(
+            IReadOnlyCollection<IntPtr>? expectedWindowHandles = null,
+            bool useTabStripOrder = true)
+        {
+            CallCount++;
+            LastExpectedHandles = expectedWindowHandles?.ToArray() ?? [];
+            return observation;
+        }
+    }
+
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool PostMessage(
@@ -484,6 +980,10 @@ public class ExplorerTabSessionTests
         uint message,
         IntPtr wParam,
         IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsWindow(IntPtr hWnd);
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {

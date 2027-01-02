@@ -113,7 +113,7 @@ public sealed record PersistentApplicationCandidate(
 public class AppSettings
 {
     /// <summary>Current persisted settings schema version.</summary>
-    public const int CurrentSchemaVersion = 11;
+    public const int CurrentSchemaVersion = 12;
 
     /// <summary>Schema version used to serialize this settings document.</summary>
     [JsonInclude]
@@ -164,6 +164,12 @@ public class AppSettings
 
     /// <summary>Legacy v1.6.1 preview setting retained only for settings-file compatibility.</summary>
     public bool EnableVirtualDesktopAssociation { get; set; }
+
+    /// <summary>
+    /// Whether opt-in automatic File Explorer session protection is enabled.
+    /// Off by default so disabled mode has zero monitoring overhead.
+    /// </summary>
+    public bool ExplorerSessionProtectionEnabled { get; set; }
 
     /// <summary>Minimum foreground-window area that must remain in a current work area before rescue acts.</summary>
     public double MinimumVisibleWindowAreaRatio { get; set; } = 0.25;

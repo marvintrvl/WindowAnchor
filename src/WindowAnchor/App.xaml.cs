@@ -25,6 +25,8 @@ public partial class App : System.Windows.Application
     private SettingsService?    _settingsService;
     private WindowService?      _windowService;
     private HotkeyService?     _hotkeyService;
+    private ExplorerSessionAutosaveService? _explorerAutosaveService;
+    private ExplorerRestartRecoveryOfferService? _explorerRestartOfferService;
     private UI.SettingsWindow? _settingsWindow;
     private UI.HelpReferenceWindow? _helpWindow;
     private int _shutdownStarted;
@@ -139,6 +141,16 @@ public partial class App : System.Windows.Application
         _coordinator      = new LayoutCoordinator(_monitorService, windowService, workspaceService);
         _coordinator.SeedDisplayTopologyBaseline();
 
+        _explorerRestartOfferService = new ExplorerRestartRecoveryOfferService(
+            storageService.ExplorerRecovery);
+        _explorerRestartOfferService.OfferReady += OnExplorerRestartOfferReady;
+        _explorerAutosaveService = new ExplorerSessionAutosaveService(
+            storageService.ExplorerRecovery,
+            windowService,
+            _monitorService,
+            () => _coordinator?.IsNonInteractiveRestoreActive == true,
+            _explorerRestartOfferService);
+
         // Hotkeys (settings were created above, before WindowService)
         _hotkeyService   = new HotkeyService();
         _hotkeyService.Initialise();
@@ -156,6 +168,14 @@ public partial class App : System.Windows.Application
 
         SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
         SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
+        SystemEvents.SessionSwitch += OnSessionSwitch;
+
+        if (_settingsService.Settings.ExplorerSessionProtectionEnabled)
+        {
+            _ = Dispatcher.InvokeAsync(
+                () => _explorerAutosaveService?.SetEnabled(true),
+                DispatcherPriority.ApplicationIdle);
+        }
 
         // ── Startup workspace restore (deferred to the dispatcher idle queue) ──
         var startupBehavior = _settingsService.Settings.StartupBehavior;
@@ -240,6 +260,42 @@ public partial class App : System.Windows.Application
             Dispatcher?.BeginInvoke(() => ApplicationThemeManager.ApplySystemTheme());
         }
     }
+
+    private void OnSessionSwitch(object sender, SessionSwitchEventArgs e)
+    {
+        if (e.Reason == SessionSwitchReason.SessionLock)
+            _explorerAutosaveService?.SetSessionLocked(true);
+        else if (e.Reason == SessionSwitchReason.SessionUnlock)
+            _explorerAutosaveService?.SetSessionLocked(false);
+    }
+
+    private void OnExplorerRestartOfferReady(object? sender, ExplorerRecoveryOffer offer)
+    {
+        int windowCount = offer.Candidate.Windows.Count;
+        int tabCount = offer.Candidate.Windows.Sum(window => window.TabPaths.Count);
+        Dispatcher?.BeginInvoke(() => ShowBalloon(
+            "Previous Explorer Session Available",
+            $"Explorer restarted. Right-click the tray icon to recover {windowCount} window{(windowCount == 1 ? "" : "s")} ({tabCount} tab{(tabCount == 1 ? "" : "s")}) or dismiss."));
+    }
+
+    private void OnDismissExplorerRecoveryClick(object sender, RoutedEventArgs e) =>
+        _explorerRestartOfferService?.DismissPendingOffer();
+
+    public void ApplyExplorerProtectionSettings()
+    {
+        if (_explorerAutosaveService is null || _settingsService is null)
+            return;
+        _explorerAutosaveService.SetEnabled(_settingsService.Settings.ExplorerSessionProtectionEnabled);
+    }
+
+    public ExplorerAutosaveStatusSnapshot? GetExplorerProtectionStatus() =>
+        _explorerAutosaveService?.GetStatus();
+
+    public void SetExplorerProtectionPaused(bool paused) =>
+        _explorerAutosaveService?.SetPaused(paused);
+
+    public void ClearExplorerRecoveryHistory() =>
+        _explorerAutosaveService?.ClearHistory();
 
     private async void OnDisplaySettingsChanged(object? sender, EventArgs e)
     {
@@ -360,6 +416,28 @@ public partial class App : System.Windows.Application
                 {
                     menuItem.IsEnabled = _coordinator?.CanUndoLastRestore == true;
                 }
+                else if (menuItem.Name == "RecoverExplorerSessionMenuItem")
+                {
+                    ExplorerRecoverySnapshot? candidate = _storageService?.ExplorerRecovery.GetLastKnownGoodCandidate();
+                    bool canRecover = ExplorerRecoveryWorkspaceBuilder.CanRecover(candidate);
+                    menuItem.Visibility = canRecover ? Visibility.Visible : Visibility.Collapsed;
+                    menuItem.IsEnabled = canRecover;
+                    if (canRecover && candidate is not null)
+                    {
+                        int tabs = candidate.Windows.Sum(window => window.TabPaths.Count);
+                        menuItem.Header = $"Recover Explorer session ({candidate.Windows.Count} window{(candidate.Windows.Count == 1 ? "" : "s")}, {tabs} tab{(tabs == 1 ? "" : "s")})";
+                    }
+                    else
+                    {
+                        menuItem.Header = "Recover Explorer session";
+                    }
+                }
+                else if (menuItem.Name == "DismissExplorerRecoveryMenuItem")
+                {
+                    bool hasOffer = _explorerRestartOfferService?.PendingOffer is not null;
+                    menuItem.Visibility = hasOffer ? Visibility.Visible : Visibility.Collapsed;
+                    menuItem.IsEnabled = hasOffer;
+                }
                 else if (menuItem.Name == "RestorePendingDisplayRecoveryMenuItem")
                 {
                     bool hasPending = _coordinator?.HasPendingDisplayRecovery == true;
@@ -397,6 +475,86 @@ public partial class App : System.Windows.Application
             ShowBalloon(
                 "Undo Failed",
                 "The previous desktop state could not be restored.",
+                H.NotifyIcon.Core.NotificationIcon.Warning);
+        }
+    }
+
+    private async void OnRecoverExplorerSessionClick(object sender, RoutedEventArgs e)
+    {
+        if (_coordinator is null || _storageService is null || _monitorService is null || _windowService is null)
+            return;
+
+        ExplorerRecoverySnapshot? candidate;
+        try
+        {
+            candidate = _storageService.ExplorerRecovery.GetLastKnownGoodCandidate();
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn(
+                "explorer.recovery_load_failed",
+                "Could not load the Explorer recovery snapshot",
+                ex,
+                LogField.Public("errorCategory", "explorer_recovery"));
+            ShowBalloon(
+                "Explorer Recovery Unavailable",
+                "The saved Explorer recovery history could not be read.",
+                H.NotifyIcon.Core.NotificationIcon.Warning);
+            return;
+        }
+
+        if (!ExplorerRecoveryWorkspaceBuilder.CanRecover(candidate) || candidate is null)
+        {
+            ShowBalloon(
+                "No Recoverable Explorer Session",
+                "Enable File Explorer session protection to capture recovery snapshots.");
+            return;
+        }
+
+        int savedWindows = candidate.Windows.Count;
+        int savedTabs = candidate.Windows.Sum(window => window.TabPaths.Count);
+        int openExplorerCount = _windowService
+            .SnapshotWindows(WindowCandidatePolicy.CaptureCandidate)
+            .Count(window => window.ClassName == Native.NativeMethodsExplorer.ExplorerWindowClass &&
+                             ProcessIdentityNormalizer.Normalize(window.ProcessName) == "explorer");
+
+        // When Explorer windows are already open (native restart or explicit user folder), ask first
+        // so we preserve user intent and never mutate unexpectedly.
+        if (openExplorerCount > 0)
+        {
+            MessageBoxResult confirm = MessageBox.Show(
+                $"Recover {savedWindows} File Explorer window{(savedWindows == 1 ? "" : "s")} ({savedTabs} tab{(savedTabs == 1 ? "" : "s")}) " +
+                $"saved at {candidate.CapturedAtUtc.ToLocalTime():HH:mm:ss}?\n\n" +
+                $"{openExplorerCount} Explorer window{(openExplorerCount == 1 ? " is" : "s are")} already open. " +
+                "Matching windows will be kept and reused; unrelated apps and tabs will not be closed.",
+                "Recover Explorer Session",
+                MessageBoxButton.OKCancel,
+                MessageBoxImage.Question);
+            if (confirm != MessageBoxResult.OK)
+                return;
+        }
+
+        try
+        {
+            WorkspaceSnapshot recoverySnapshot = ExplorerRecoveryWorkspaceBuilder.BuildSnapshot(
+                candidate,
+                _monitorService.GetCurrentMonitors());
+            _explorerRestartOfferService?.MarkPendingOfferAccepted();
+            await UI.RestorePlanPreviewWorkflow.RunAsync(
+                _coordinator,
+                recoverySnapshot,
+                RestoreMode.Resume);
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Error(
+                "explorer.recovery_failed",
+                "On-demand Explorer session recovery failed",
+                ex,
+                LogField.Public("errorCategory", "explorer_recovery"));
+            ShowBalloon(
+                "Explorer Recovery Failed",
+                "The saved Explorer session could not be recovered.",
                 H.NotifyIcon.Core.NotificationIcon.Warning);
         }
     }
@@ -596,6 +754,10 @@ public partial class App : System.Windows.Application
 
         SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
         SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
+        SystemEvents.SessionSwitch -= OnSessionSwitch;
+        if (_explorerRestartOfferService is not null)
+            _explorerRestartOfferService.OfferReady -= OnExplorerRestartOfferReady;
+        _explorerAutosaveService?.Dispose();
         if (_coordinator is not null)
             await _coordinator.DisposeAsync();
         if (_workspaceService is not null)

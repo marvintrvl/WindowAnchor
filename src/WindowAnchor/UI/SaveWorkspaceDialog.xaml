@@ -87,14 +87,15 @@
                 </Grid>
             </Border>
 
-            <!-- Non-blocking warning when File Explorer tab capture failed (COM unavailable) -->
+            <!-- Non-blocking warning when File Explorer tab capture is unavailable, initializing, or partial -->
             <Border x:Name="ExplorerTabWarningBanner"
                     Grid.Row="2"
                     Visibility="Collapsed"
                     Background="{DynamicResource SystemFillColorCautionBackgroundBrush}"
                     BorderBrush="{DynamicResource SystemFillColorCautionBrush}"
                     BorderThickness="1" CornerRadius="8" Padding="12,8" Margin="0,0,0,12">
-                <TextBlock Text="File Explorer tabs could not be read right now. Window positions will still be saved, or click Refresh to try again."
+                <TextBlock x:Name="ExplorerTabWarningText"
+                           Text="File Explorer tabs could not be read right now. Window positions will still be saved, or click Refresh to try again."
                            FontSize="11" TextWrapping="Wrap"
                            Foreground="{DynamicResource TextFillColorPrimaryBrush}"/>
             </Border>

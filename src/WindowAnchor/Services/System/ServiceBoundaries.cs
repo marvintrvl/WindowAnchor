@@ -46,9 +46,14 @@ public interface IWindowInventory
     }
 
     /// <summary>
-    /// Returns whether the most recent Explorer tab COM enumeration failed.
+    /// Returns the completeness summary from the most recent Explorer tab observation.
     /// </summary>
-    bool LastExplorerTabCaptureFailed => false;
+    ExplorerCaptureSummary? LastExplorerCaptureSummary => null;
+
+    /// <summary>
+    /// Returns whether the most recent Explorer tab COM enumeration was unavailable or incomplete.
+    /// </summary>
+    bool LastExplorerTabCaptureFailed => LastExplorerCaptureSummary is { HasWarning: true };
 
     /// <summary>
     /// Returns whether an HWND still exists, including when it is absent from the filtered

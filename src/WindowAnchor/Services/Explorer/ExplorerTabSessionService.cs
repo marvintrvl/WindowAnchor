@@ -12,6 +12,62 @@ using WindowAnchor.Native;
 
 namespace WindowAnchor.Services;
 
+public enum ExplorerCaptureStatus
+{
+    Complete,
+    Empty,
+    Partial,
+    Unavailable,
+    Initializing,
+}
+
+public enum ExplorerCaptureIssueKind
+{
+    ShellUnavailable,
+    EnumerationFailed,
+    WindowMissingFromShell,
+    WindowInitializing,
+    TabCountMismatch,
+    UnreadableTab,
+    EmptyLocation,
+    MissingTabHandle,
+    TabStripOrderUncertain,
+}
+
+public sealed record ExplorerCaptureIssue(
+    ExplorerCaptureIssueKind Kind,
+    long WindowHandle = 0,
+    string Detail = "");
+
+public sealed record ExplorerCaptureSummary(
+    ExplorerCaptureStatus Status,
+    int ExpectedWindowCount,
+    int CapturedWindowCount,
+    int CapturedTabCount,
+    IReadOnlyList<ExplorerCaptureIssue> Issues)
+{
+    public bool IsComplete => Status is ExplorerCaptureStatus.Complete or ExplorerCaptureStatus.Empty;
+    public bool HasWarning => !IsComplete;
+
+    public static ExplorerCaptureSummary Empty() =>
+        new(ExplorerCaptureStatus.Empty, 0, 0, 0, []);
+
+    public static ExplorerCaptureSummary Unavailable(
+        int expectedWindowCount,
+        ExplorerCaptureIssueKind kind = ExplorerCaptureIssueKind.EnumerationFailed,
+        string detail = "") =>
+        new(
+            ExplorerCaptureStatus.Unavailable,
+            expectedWindowCount,
+            0,
+            0,
+            [new ExplorerCaptureIssue(kind, Detail: detail)]);
+}
+
+internal sealed record ExplorerSessionObservation(
+    ExplorerCaptureSummary Summary,
+    IReadOnlyDictionary<IntPtr, ExplorerWindowSession> Sessions);
+
 internal sealed record ExplorerWindowSession(
     IReadOnlyList<string> TabPaths,
     int ActiveTabIndex);
@@ -27,6 +83,19 @@ internal interface IExplorerTabSessionCapture
 {
     IReadOnlyDictionary<IntPtr, ExplorerWindowSession> CaptureOpenWindows(bool useTabStripOrder = true);
     bool LastCaptureFailed => false;
+
+    ExplorerSessionObservation ObserveOpenWindows(
+        IReadOnlyCollection<IntPtr>? expectedWindowHandles = null,
+        bool useTabStripOrder = true)
+    {
+        IReadOnlyDictionary<IntPtr, ExplorerWindowSession> sessions = CaptureOpenWindows(useTabStripOrder);
+        ExplorerCaptureSummary summary = ExplorerTabSessionSnapshotBuilder.Evaluate(
+            sessions,
+            expectedWindowHandles,
+            issues: [],
+            shellFailed: LastCaptureFailed);
+        return new ExplorerSessionObservation(summary, sessions);
+    }
 }
 
 public interface IExplorerTabSessionRestorer
@@ -70,15 +139,125 @@ internal static class ExplorerTabSessionSnapshotBuilder
 
     internal static IReadOnlyList<ExplorerTabObservation> OrderByTabStrip(
         IReadOnlyList<ExplorerTabObservation> tabs,
+        IReadOnlyList<string> labels) =>
+        OrderByTabStripDetailed(tabs, labels).Tabs;
+
+    internal static (IReadOnlyList<ExplorerTabObservation> Tabs, bool OrderUncertain) OrderByTabStripDetailed(
+        IReadOnlyList<ExplorerTabObservation> tabs,
         IReadOnlyList<string> labels)
     {
-        if (labels.Count != tabs.Count || labels.Distinct(StringComparer.OrdinalIgnoreCase).Count() != tabs.Count)
-            return tabs;
-        var tabsByName = tabs.ToLookup(tab => tab.DisplayName, StringComparer.OrdinalIgnoreCase);
-        if (!labels.All(label => tabsByName[label].Count() == 1) || labels.Any(string.IsNullOrWhiteSpace))
-            return tabs;
+        if (labels.Count != tabs.Count || labels.Any(string.IsNullOrWhiteSpace))
+            return (tabs, OrderUncertain: true);
 
-        return labels.Select(label => tabsByName[label].Single()).ToArray();
+        var tabsByName = tabs.ToLookup(tab => tab.DisplayName, StringComparer.OrdinalIgnoreCase);
+        if (labels.Distinct(StringComparer.OrdinalIgnoreCase).Count() == tabs.Count)
+        {
+            if (!labels.All(label => tabsByName[label].Count() == 1))
+                return (tabs, OrderUncertain: true);
+            return (labels.Select(label => tabsByName[label].Single()).ToArray(), OrderUncertain: false);
+        }
+
+        // Handle intentional duplicate tabs (same DisplayName and same normalized location).
+        var labelCounts = labels.GroupBy(label => label, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(group => group.Key, group => group.Count(), StringComparer.OrdinalIgnoreCase);
+        var queues = new Dictionary<string, Queue<ExplorerTabObservation>>(StringComparer.OrdinalIgnoreCase);
+        bool activeTabAmbiguous = false;
+        foreach ((string label, int expectedCount) in labelCounts)
+        {
+            ExplorerTabObservation[] matches = tabsByName[label].ToArray();
+            if (matches.Length != expectedCount)
+                return (tabs, OrderUncertain: true);
+
+            if (matches.Length > 1)
+            {
+                bool sameLocation = matches
+                    .All(tab => ExplorerTabSessionService.LocationsEqual(tab.Location, matches[0].Location));
+                if (!sameLocation)
+                    return (tabs, OrderUncertain: true);
+                if (matches.Any(tab => tab.IsActive))
+                    activeTabAmbiguous = true;
+            }
+
+            queues[label] = new Queue<ExplorerTabObservation>(matches);
+        }
+
+        ExplorerTabObservation[] reordered = labels.Select(label => queues[label].Dequeue()).ToArray();
+        return (reordered, OrderUncertain: activeTabAmbiguous);
+    }
+
+    internal static ExplorerCaptureSummary Evaluate(
+        IReadOnlyDictionary<IntPtr, ExplorerWindowSession> sessions,
+        IReadOnlyCollection<IntPtr>? expectedWindowHandles,
+        IReadOnlyList<ExplorerCaptureIssue> issues,
+        bool shellFailed = false,
+        Func<IntPtr, bool>? isWindowInitializing = null,
+        Func<IntPtr, int>? countNativeTabs = null)
+    {
+        ArgumentNullException.ThrowIfNull(sessions);
+        ArgumentNullException.ThrowIfNull(issues);
+
+        var allIssues = new List<ExplorerCaptureIssue>(issues);
+        if (shellFailed && !allIssues.Any(issue => issue.Kind is
+                ExplorerCaptureIssueKind.ShellUnavailable or ExplorerCaptureIssueKind.EnumerationFailed))
+        {
+            allIssues.Add(new ExplorerCaptureIssue(
+                ExplorerCaptureIssueKind.EnumerationFailed,
+                Detail: "Shell.Application enumeration failed."));
+        }
+
+        IntPtr[] expected = expectedWindowHandles is null
+            ? []
+            : expectedWindowHandles.Where(handle => handle != IntPtr.Zero).Distinct().ToArray();
+
+        foreach (IntPtr windowHandle in expected)
+        {
+            int nativeTabCount = countNativeTabs?.Invoke(windowHandle) ?? 0;
+            if (!sessions.TryGetValue(windowHandle, out ExplorerWindowSession? session))
+            {
+                bool initializing = isWindowInitializing?.Invoke(windowHandle) == true;
+                allIssues.Add(new ExplorerCaptureIssue(
+                    initializing
+                        ? ExplorerCaptureIssueKind.WindowInitializing
+                        : ExplorerCaptureIssueKind.WindowMissingFromShell,
+                    windowHandle.ToInt64(),
+                    initializing
+                        ? "Explorer window is still initializing."
+                        : nativeTabCount > 0
+                            ? $"Explorer window was not returned by Shell.Application ({nativeTabCount} native tab(s) unmatched)."
+                            : "Explorer window was not returned by Shell.Application."));
+                continue;
+            }
+
+            if (nativeTabCount > 0 && nativeTabCount != session.TabPaths.Count)
+            {
+                int unmatched = Math.Max(0, nativeTabCount - session.TabPaths.Count);
+                allIssues.Add(new ExplorerCaptureIssue(
+                    ExplorerCaptureIssueKind.TabCountMismatch,
+                    windowHandle.ToInt64(),
+                    unmatched > 0
+                        ? $"Shell returned {session.TabPaths.Count} of {nativeTabCount} native tab(s); {unmatched} unmatched."
+                        : $"Shell returned {session.TabPaths.Count} tab(s), while native window exposes {nativeTabCount}."));
+            }
+        }
+
+        int capturedTabs = sessions.Values.Sum(session => session.TabPaths.Count);
+        bool hasUnavailable = allIssues.Any(issue => issue.Kind is
+            ExplorerCaptureIssueKind.ShellUnavailable or ExplorerCaptureIssueKind.EnumerationFailed);
+        bool hasNonInitIssue = allIssues.Any(issue => issue.Kind != ExplorerCaptureIssueKind.WindowInitializing);
+        bool hasInitIssue = allIssues.Any(issue => issue.Kind == ExplorerCaptureIssueKind.WindowInitializing);
+
+        ExplorerCaptureStatus status = hasUnavailable && sessions.Count == 0
+            ? ExplorerCaptureStatus.Unavailable
+            : hasNonInitIssue
+                ? ExplorerCaptureStatus.Partial
+                : hasInitIssue
+                    ? ExplorerCaptureStatus.Initializing
+                    : sessions.Count == 0 && expected.Length == 0
+                        ? ExplorerCaptureStatus.Empty
+                        : ExplorerCaptureStatus.Complete;
+
+        int expectedCount = expected.Length > 0 ? expected.Length : sessions.Count;
+        return new ExplorerCaptureSummary(status, expectedCount, sessions.Count, capturedTabs, allIssues);
     }
 }
 
@@ -93,38 +272,88 @@ internal sealed class ExplorerTabSessionService : IExplorerTabSessionCapture, IE
     private static readonly Guid ShellBrowserInterface = typeof(IComShellBrowser).GUID;
     private static readonly TimeSpan TabCreationTimeout = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan NavigationTimeout = TimeSpan.FromSeconds(5);
-    private static bool _lastCaptureFailed;
+    private ExplorerSessionObservation _lastObservation =
+        new(ExplorerCaptureSummary.Empty(), new Dictionary<IntPtr, ExplorerWindowSession>());
 
-    public bool LastCaptureFailed => Volatile.Read(ref _lastCaptureFailed);
+    public bool LastCaptureFailed => Volatile.Read(ref _lastObservation).Summary.HasWarning;
+
+    public ExplorerCaptureSummary LastCaptureSummary => Volatile.Read(ref _lastObservation).Summary;
 
     public IReadOnlyDictionary<IntPtr, ExplorerWindowSession> CaptureOpenWindows(bool useTabStripOrder = true) =>
-        ExplorerTabSessionSnapshotBuilder.Build(CaptureOpenTabs(useTabStripOrder));
+        ObserveOpenWindows(expectedWindowHandles: null, useTabStripOrder).Sessions;
+
+    public ExplorerSessionObservation ObserveOpenWindows(
+        IReadOnlyCollection<IntPtr>? expectedWindowHandles = null,
+        bool useTabStripOrder = true)
+    {
+        (IReadOnlyList<ExplorerTabObservation> rawTabs, List<ExplorerCaptureIssue> issues) =
+            StaDispatcher.Invoke(() => CaptureOpenTabsCore(useTabStripOrder));
+
+        IReadOnlyList<ExplorerTabObservation> tabs = rawTabs;
+        if (useTabStripOrder && rawTabs.Count > 0)
+        {
+            var ordered = new List<ExplorerTabObservation>(rawTabs.Count);
+            foreach (IGrouping<IntPtr, ExplorerTabObservation> group in rawTabs.GroupBy(tab => tab.WindowHandle))
+            {
+                (IReadOnlyList<ExplorerTabObservation> groupTabs, ExplorerCaptureIssue? orderIssue) =
+                    ReadTabStripOrder(group.ToArray());
+                ordered.AddRange(groupTabs);
+                if (orderIssue is not null)
+                    issues.Add(orderIssue);
+            }
+            tabs = ordered;
+        }
+
+        IReadOnlyDictionary<IntPtr, ExplorerWindowSession> sessions =
+            ExplorerTabSessionSnapshotBuilder.Build(tabs);
+        ExplorerCaptureSummary summary = ExplorerTabSessionSnapshotBuilder.Evaluate(
+            sessions,
+            expectedWindowHandles,
+            issues,
+            shellFailed: false,
+            isWindowInitializing: IsWindowInitializing,
+            countNativeTabs: CountTabHandles);
+        var observation = new ExplorerSessionObservation(summary, sessions);
+        Volatile.Write(ref _lastObservation, observation);
+        return observation;
+    }
 
     internal IReadOnlyList<ExplorerTabObservation> CaptureOpenTabs(bool useTabStripOrder = true)
     {
-        IReadOnlyList<ExplorerTabObservation> tabs = StaDispatcher.Invoke(
+        (IReadOnlyList<ExplorerTabObservation> tabs, _) = StaDispatcher.Invoke(
             () => CaptureOpenTabsCore(useTabStripOrder));
         return useTabStripOrder
             ? tabs.GroupBy(tab => tab.WindowHandle)
-                .SelectMany(group => ReadTabStripOrder(group.ToArray())).ToArray()
+                .SelectMany(group => ReadTabStripOrder(group.ToArray()).Tabs).ToArray()
             : tabs;
     }
 
-    private static IReadOnlyList<ExplorerTabObservation> CaptureOpenTabsCore(bool useTabStripOrder)
+    private static (IReadOnlyList<ExplorerTabObservation> Tabs, List<ExplorerCaptureIssue> Issues)
+        CaptureOpenTabsCore(bool useTabStripOrder)
     {
-        Volatile.Write(ref _lastCaptureFailed, false);
         var observations = new List<ExplorerTabObservation>();
+        var issues = new List<ExplorerCaptureIssue>();
         object? shell = null;
         object? windows = null;
         try
         {
             Type? shellType = Type.GetTypeFromProgID("Shell.Application");
             if (shellType == null)
-                return observations;
+            {
+                issues.Add(new ExplorerCaptureIssue(
+                    ExplorerCaptureIssueKind.ShellUnavailable,
+                    Detail: "Shell.Application ProgID is not registered."));
+                return (observations, issues);
+            }
 
             shell = Activator.CreateInstance(shellType);
             if (shell == null)
-                return observations;
+            {
+                issues.Add(new ExplorerCaptureIssue(
+                    ExplorerCaptureIssueKind.ShellUnavailable,
+                    Detail: "Shell.Application could not be activated."));
+                return (observations, issues);
+            }
             dynamic dynamicShell = shell;
             windows = dynamicShell.Windows();
             dynamic dynamicWindows = windows;
@@ -132,6 +361,7 @@ internal sealed class ExplorerTabSessionService : IExplorerTabSessionCapture, IE
             for (int index = 0; index < count; index++)
             {
                 object? browser = null;
+                IntPtr windowHandle = IntPtr.Zero;
                 try
                 {
                     browser = dynamicWindows.Item(index);
@@ -139,12 +369,39 @@ internal sealed class ExplorerTabSessionService : IExplorerTabSessionCapture, IE
                         continue;
 
                     dynamic dynamicBrowser = browser;
-                    IntPtr windowHandle = new(Convert.ToInt64(dynamicBrowser.HWND));
-                    string location = GetLocation(browser);
-                    if (windowHandle == IntPtr.Zero || location.Length == 0)
+                    windowHandle = new(Convert.ToInt64(dynamicBrowser.HWND));
+                    if (windowHandle == IntPtr.Zero)
+                    {
+                        issues.Add(new ExplorerCaptureIssue(
+                            ExplorerCaptureIssueKind.UnreadableTab,
+                            Detail: "Explorer Shell item returned a zero window handle."));
                         continue;
+                    }
+
+                    string location = GetLocation(browser);
+                    if (location.Length == 0)
+                    {
+                        bool initializing = IsWindowInitializing(windowHandle);
+                        issues.Add(new ExplorerCaptureIssue(
+                            initializing
+                                ? ExplorerCaptureIssueKind.WindowInitializing
+                                : ExplorerCaptureIssueKind.EmptyLocation,
+                            windowHandle.ToInt64(),
+                            initializing
+                                ? "Explorer tab location is not ready yet."
+                                : "Explorer tab returned no readable location."));
+                        continue;
+                    }
 
                     IntPtr tabHandle = GetTabHandle(browser);
+                    if (tabHandle == IntPtr.Zero)
+                    {
+                        issues.Add(new ExplorerCaptureIssue(
+                            ExplorerCaptureIssueKind.MissingTabHandle,
+                            windowHandle.ToInt64(),
+                            "Could not read the Shell tab window handle; active tab selection may be uncertain."));
+                    }
+
                     IntPtr activeTab = NativeMethodsExplorer.FindWindowEx(
                         windowHandle,
                         IntPtr.Zero,
@@ -157,9 +414,13 @@ internal sealed class ExplorerTabSessionService : IExplorerTabSessionCapture, IE
                         tabHandle != IntPtr.Zero && tabHandle == activeTab,
                         useTabStripOrder ? GetLocationName(browser) : ""));
                 }
-                catch
+                catch (Exception ex)
                 {
-                    // A tab can disappear while ShellWindows is being enumerated.
+                    // A tab can disappear or be mid-navigation while ShellWindows is enumerated.
+                    issues.Add(new ExplorerCaptureIssue(
+                        ExplorerCaptureIssueKind.UnreadableTab,
+                        windowHandle.ToInt64(),
+                        ex.GetType().Name));
                 }
                 finally
                 {
@@ -169,7 +430,9 @@ internal sealed class ExplorerTabSessionService : IExplorerTabSessionCapture, IE
         }
         catch (Exception ex)
         {
-            Volatile.Write(ref _lastCaptureFailed, true);
+            issues.Add(new ExplorerCaptureIssue(
+                ExplorerCaptureIssueKind.EnumerationFailed,
+                Detail: ex.GetType().Name));
             AppLogger.Warn(
                 "explorer.tabs_capture_failed",
                 "File Explorer tab capture was unavailable",
@@ -181,14 +444,20 @@ internal sealed class ExplorerTabSessionService : IExplorerTabSessionCapture, IE
             ReleaseComObject(shell);
         }
 
-        return observations;
+        return (observations, issues);
     }
 
-    private static IReadOnlyList<ExplorerTabObservation> ReadTabStripOrder(ExplorerTabObservation[] tabs)
+    private static (IReadOnlyList<ExplorerTabObservation> Tabs, ExplorerCaptureIssue? Issue)
+        ReadTabStripOrder(ExplorerTabObservation[] tabs)
     {
         if (tabs.Length < 2 || !tabs.Any(tab =>
                 IsShellLocation(tab.Location) || tab.Location.EndsWith(".library-ms", StringComparison.OrdinalIgnoreCase)))
-            return tabs;
+            return (tabs, null);
+
+        // Windows 11 does not expose UIA TabItem elements for Shell-cloaked (inactive desktop)
+        // Explorer windows; keep ShellWindows registration order without emitting a false warning.
+        if (IsShellCloaked(tabs[0].WindowHandle))
+            return (tabs, null);
 
         try
         {
@@ -197,12 +466,51 @@ internal sealed class ExplorerTabSessionService : IExplorerTabSessionCapture, IE
             string[] labels = window.FindAll(TreeScope.Descendants,
                     new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TabItem))
                 .Cast<AutomationElement>().Select(tab => tab.Current.Name).ToArray();
-            return ExplorerTabSessionSnapshotBuilder.OrderByTabStrip(tabs, labels);
+            (IReadOnlyList<ExplorerTabObservation> ordered, bool uncertain) =
+                ExplorerTabSessionSnapshotBuilder.OrderByTabStripDetailed(tabs, labels);
+            ExplorerCaptureIssue? issue = uncertain
+                ? new ExplorerCaptureIssue(
+                    ExplorerCaptureIssueKind.TabStripOrderUncertain,
+                    tabs[0].WindowHandle.ToInt64(),
+                    $"Visible tab-strip order could not be matched uniquely to Shell tabs (uia={labels.Length}, shell={tabs.Length}).")
+                : null;
+            return (ordered, issue);
         }
         catch (Exception ex) when (ex is COMException or InvalidOperationException or ElementNotAvailableException)
         {
-            return tabs;
+            return (tabs, new ExplorerCaptureIssue(
+                ExplorerCaptureIssueKind.TabStripOrderUncertain,
+                tabs[0].WindowHandle.ToInt64(),
+                ex.GetType().Name));
         }
+    }
+
+    private static bool IsShellCloaked(IntPtr windowHandle) =>
+        NativeMethodsWindow.DwmGetWindowAttribute(
+            windowHandle,
+            NativeMethodsWindow.DWMWA_CLOAKED,
+            out uint cloakState,
+            sizeof(uint)) == 0 &&
+        cloakState == WindowPolicyEvaluator.DwmCloakedByShell;
+
+    private static int CountTabHandles(IntPtr windowHandle) =>
+        EnumerateTabHandles(windowHandle).Count();
+
+    private static bool IsWindowInitializing(IntPtr windowHandle)
+    {
+        if (windowHandle == IntPtr.Zero)
+            return false;
+        if (CountTabHandles(windowHandle) == 0)
+            return true;
+        var buffer = new char[64];
+        int length = NativeMethodsExplorer.GetClassName(windowHandle, buffer, buffer.Length);
+        if (length <= 0 || !new string(buffer, 0, length).Equals(
+                NativeMethodsExplorer.ExplorerWindowClass,
+                StringComparison.Ordinal))
+        {
+            return false;
+        }
+        return NativeMethodsWindow.GetWindowTextLength(windowHandle) == 0;
     }
 
     public Task<ExplorerTabRestoreResult> RestoreAsync(
@@ -641,7 +949,8 @@ internal sealed class ExplorerTabSessionService : IExplorerTabSessionCapture, IE
 
         int result = NativeMethodsExplorer.SHParseDisplayName(
             parsingName, IntPtr.Zero, out IntPtr itemIdList, 0, out _);
-        Marshal.FreeCoTaskMem(itemIdList);
+        if (itemIdList != IntPtr.Zero)
+            Marshal.FreeCoTaskMem(itemIdList);
         return result >= 0 && itemIdList != IntPtr.Zero;
     }
 

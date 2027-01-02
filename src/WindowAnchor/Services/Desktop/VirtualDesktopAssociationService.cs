@@ -193,6 +193,64 @@ public sealed class VirtualDesktopAssociationService : IVirtualDesktopAssociatio
         }
     }
 
+    internal bool TryRemoveDesktopForSmokeTest(Guid desktopId)
+    {
+        if (!SupportsPrivateWindows11Api() || desktopId == Guid.Empty) return false;
+        object? shellObject = null;
+        object? managerObject = null;
+        IVirtualDesktop? fallback = null;
+        var desktopObjects = new List<object>();
+        try
+        {
+            Type shellType = Type.GetTypeFromCLSID(ImmersiveShellClsid)!;
+            shellObject = Activator.CreateInstance(shellType)!;
+            var provider = (IServiceProvider)shellObject;
+            managerObject = provider.QueryService(
+                ref VirtualDesktopManagerInternalClsid,
+                ref VirtualDesktopManagerInternalIid);
+            IDesktopManagerFacade manager = CreatePrivateManager(managerObject);
+            fallback = manager.GetCurrentDesktop();
+            Guid fallbackId = fallback.GetId();
+            manager.GetDesktops(out IObjectArray desktops);
+            try
+            {
+                desktops.GetCount(out int count);
+                Guid iid = typeof(IVirtualDesktop).GUID;
+                IVirtualDesktop? target = null;
+                IVirtualDesktop? alternativeFallback = null;
+                for (int index = 0; index < count; index++)
+                {
+                    desktops.GetAt(index, ref iid, out object desktopObject);
+                    desktopObjects.Add(desktopObject);
+                    var candidate = (IVirtualDesktop)desktopObject;
+                    Guid candidateId = candidate.GetId();
+                    if (candidateId == desktopId) target = candidate;
+                    else if (candidateId != Guid.Empty && alternativeFallback is null) alternativeFallback = candidate;
+                }
+                if (target is null) return false;
+                IVirtualDesktop effectiveFallback = fallbackId != desktopId ? fallback : alternativeFallback ?? fallback;
+                manager.RemoveDesktop(target, effectiveFallback);
+                return true;
+            }
+            finally
+            {
+                if (Marshal.IsComObject(desktops)) Marshal.ReleaseComObject(desktops);
+            }
+        }
+        catch (Exception ex) when (ex is COMException or InvalidCastException or PlatformNotSupportedException)
+        {
+            return false;
+        }
+        finally
+        {
+            foreach (object desktop in desktopObjects.Distinct())
+                if (Marshal.IsComObject(desktop)) Marshal.ReleaseComObject(desktop);
+            if (fallback is not null && Marshal.IsComObject(fallback)) Marshal.ReleaseComObject(fallback);
+            if (managerObject is not null && Marshal.IsComObject(managerObject)) Marshal.ReleaseComObject(managerObject);
+            if (shellObject is not null && Marshal.IsComObject(shellObject)) Marshal.ReleaseComObject(shellObject);
+        }
+    }
+
     public VirtualDesktopTopologyResult EnsureTopology(IReadOnlyList<SavedVirtualDesktop> savedDesktops)
     {
         SavedVirtualDesktop[] saved = (savedDesktops ?? [])

@@ -55,6 +55,9 @@ public class StorageService
         TemporaryCaptures = new TemporaryCaptureRepository(
             Path.Combine(_baseDir, "temporary-captures"),
             AtomicWriter);
+        ExplorerRecovery = new ExplorerRecoveryRepository(
+            Path.Combine(_baseDir, "explorer-recovery"),
+            AtomicWriter);
 
         ImportLegacyProfiles();
     }
@@ -67,6 +70,9 @@ public class StorageService
 
     /// <summary>Short-lived capture storage, isolated from named workspaces and checkpoints.</summary>
     public TemporaryCaptureRepository TemporaryCaptures { get; }
+
+    /// <summary>Automatic Explorer session recovery history, isolated from named workspaces and checkpoints.</summary>
+    public ExplorerRecoveryRepository ExplorerRecovery { get; }
 
     /// <summary>Issues reported by the most recent named-workspace load.</summary>
     public IReadOnlyList<StorageLoadIssue> LastLoadIssues => _lastLoadIssues;

@@ -1,4 +1,4 @@
-﻿<Application x:Class="WindowAnchor.App"
+<Application x:Class="WindowAnchor.App"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
@@ -120,6 +120,14 @@
                         <MenuItem Header="Undo Last Restore"
                                   x:Name="UndoLastRestoreMenuItem"
                                   Click="OnUndoLastRestoreClick"/>
+                        <MenuItem Header="Recover Explorer session"
+                                  x:Name="RecoverExplorerSessionMenuItem"
+                                  Visibility="Collapsed"
+                                  Click="OnRecoverExplorerSessionClick"/>
+                        <MenuItem Header="Don't offer this Explorer session"
+                                  x:Name="DismissExplorerRecoveryMenuItem"
+                                  Visibility="Collapsed"
+                                  Click="OnDismissExplorerRecoveryClick"/>
                         <MenuItem Header="Restore Returned Display Layout"
                                   x:Name="RestorePendingDisplayRecoveryMenuItem"
                                   Click="OnRestorePendingDisplayRecoveryClick"/>

@@ -213,6 +213,44 @@ public class WindowPolicyTests
     }
 
     [Fact]
+    public void Minimized_windows_and_compact_explorer_windows_are_not_excluded_by_iconic_bounds()
+    {
+        // Windows reports (-32000, -32000, -31840, -31972) => 160x28 px for minimized windows.
+        var iconicBounds = new WindowBounds(-32000, -32000, -31840, -31972);
+
+        ObservedWindow minimizedExplorer = Window() with
+        {
+            ClassName = "CabinetWClass",
+            ProcessName = "explorer",
+            Title = "Work - File Explorer",
+            Bounds = iconicBounds,
+            IsMinimized = true
+        };
+        ObservedWindow minimizedGeneric = Window() with
+        {
+            ProcessName = "notepad",
+            Title = "notes.txt - Notepad",
+            Bounds = iconicBounds,
+            IsMinimized = true
+        };
+        ObservedWindow compactExplorer = Window() with
+        {
+            ClassName = "CabinetWClass",
+            ProcessName = "explorer",
+            Title = "Tiny - File Explorer",
+            Bounds = new WindowBounds(0, 0, 80, 60),
+            IsMinimized = false
+        };
+
+        Assert.True(Includes(minimizedExplorer, WindowCandidatePolicy.CaptureCandidate));
+        Assert.True(Includes(minimizedExplorer, WindowCandidatePolicy.RestoreMatchCandidate));
+        Assert.True(Includes(minimizedGeneric, WindowCandidatePolicy.CaptureCandidate));
+        Assert.True(Includes(minimizedGeneric, WindowCandidatePolicy.RestoreMatchCandidate));
+        Assert.True(Includes(compactExplorer, WindowCandidatePolicy.CaptureCandidate));
+        Assert.True(Includes(compactExplorer, WindowCandidatePolicy.RestoreMatchCandidate));
+    }
+
+    [Fact]
     public void Switch_risk_can_see_owned_and_transient_windows_without_capturing_them()
     {
         var ownedSaveDialog = Window() with

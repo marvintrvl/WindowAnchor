@@ -569,6 +569,53 @@
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
+                                <StackPanel VerticalAlignment="Center" Margin="0,0,18,0">
+                                    <TextBlock Text="Automatic File Explorer session protection"
+                                               FontSize="13" FontWeight="Medium"
+                                               Foreground="{DynamicResource TextFillColorPrimaryBrush}"/>
+                                    <TextBlock Text="Continuously saves healthy Explorer windows, tabs, and desktops to separate recovery history. Pauses during restores and when locked."
+                                               FontSize="12" TextWrapping="Wrap" Margin="0,2,0,0"
+                                               Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                                    <TextBlock x:Name="ExplorerSessionProtectionStatusText"
+                                               FontSize="11" Margin="0,4,0,0"
+                                               Foreground="{DynamicResource TextFillColorTertiaryBrush}"/>
+                                    <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                                        <ui:Button x:Name="ExplorerProtectionPauseButton"
+                                                   Appearance="Secondary"
+                                                   Padding="10,4"
+                                                   FontSize="12"
+                                                   Margin="0,0,8,0"
+                                                   Visibility="Collapsed"
+                                                   Click="OnExplorerProtectionPauseClick"
+                                                   Content="Pause"/>
+                                        <ui:Button x:Name="ExplorerProtectionClearButton"
+                                                   Appearance="Secondary"
+                                                   Padding="10,4"
+                                                   FontSize="12"
+                                                   Margin="0,0,8,0"
+                                                   Click="OnExplorerProtectionClearClick"
+                                                   Content="Clear history"/>
+                                        <ui:Button x:Name="ExplorerProtectionHistoryButton"
+                                                   Appearance="Secondary"
+                                                   Padding="10,4"
+                                                   FontSize="12"
+                                                   Click="OnExplorerProtectionHistoryClick"
+                                                   Content="View history"/>
+                                    </StackPanel>
+                                </StackPanel>
+                                <ui:ToggleSwitch x:Name="ExplorerSessionProtectionToggle"
+                                                 Grid.Column="1" VerticalAlignment="Center"
+                                                 Checked="OnExplorerSessionProtectionToggleChanged"
+                                                 Unchecked="OnExplorerSessionProtectionToggleChanged"/>
+                            </Grid>
+                        </Border>
+
+                        <Border Style="{StaticResource SettingCard}">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
                                 <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
                                     <TextBlock Text="Remembered window choices"
                                                FontSize="13" FontWeight="Medium"

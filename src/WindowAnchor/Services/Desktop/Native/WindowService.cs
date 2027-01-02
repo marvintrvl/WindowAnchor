@@ -42,9 +42,12 @@ public class WindowService : IWindowInventory, IWindowMutation, IWorkspaceSwitch
         _virtualDesktops = virtualDesktops ?? new VirtualDesktopAssociationService();
     }
 
-    private bool _lastExplorerTabCaptureFailed;
+    private ExplorerCaptureSummary _lastExplorerCaptureSummary = ExplorerCaptureSummary.Empty();
 
-    public bool LastExplorerTabCaptureFailed => Volatile.Read(ref _lastExplorerTabCaptureFailed);
+    public ExplorerCaptureSummary LastExplorerCaptureSummary =>
+        Volatile.Read(ref _lastExplorerCaptureSummary);
+
+    public bool LastExplorerTabCaptureFailed => LastExplorerCaptureSummary.HasWarning;
 
     /// <summary>
     /// Snapshots all visible top-level user windows.
@@ -60,23 +63,32 @@ public class WindowService : IWindowInventory, IWindowMutation, IWorkspaceSwitch
         var records = new List<WindowRecord>();
 
         IReadOnlyList<ObservedWindow> rawWindows = _rawInventory.EnumerateWindows();
-        // Only pay the Explorer Shell.Application COM round-trip when an Explorer window is present.
-        IReadOnlyDictionary<IntPtr, ExplorerWindowSession>? explorerSessions = null;
-        if (rawWindows.Any(observed => WindowPolicyEvaluator.IsFileExplorerWindow(observed)))
-        {
-            explorerSessions = _explorerTabs.CaptureOpenWindows();
-            Volatile.Write(ref _lastExplorerTabCaptureFailed, _explorerTabs.LastCaptureFailed);
-        }
-        else
-        {
-            Volatile.Write(ref _lastExplorerTabCaptureFailed, false);
-        }
-
+        var included = new List<(ObservedWindow Observed, VirtualDesktopCaptureResult VirtualDesktop)>();
+        var expectedExplorerHandles = new List<IntPtr>();
         foreach (var observed in rawWindows)
         {
             if (!TryIncludeWindow(observed, policy, out VirtualDesktopCaptureResult virtualDesktop))
                 continue;
+            included.Add((observed, virtualDesktop));
+            if (WindowPolicyEvaluator.IsFileExplorerWindow(observed))
+                expectedExplorerHandles.Add(observed.Hwnd);
+        }
 
+        // Only pay the Explorer Shell.Application COM round-trip when an eligible Explorer window is present.
+        IReadOnlyDictionary<IntPtr, ExplorerWindowSession>? explorerSessions = null;
+        if (expectedExplorerHandles.Count > 0)
+        {
+            ExplorerSessionObservation observation = _explorerTabs.ObserveOpenWindows(expectedExplorerHandles);
+            explorerSessions = observation.Sessions;
+            Volatile.Write(ref _lastExplorerCaptureSummary, observation.Summary);
+        }
+        else
+        {
+            Volatile.Write(ref _lastExplorerCaptureSummary, ExplorerCaptureSummary.Empty());
+        }
+
+        foreach (var (observed, virtualDesktop) in included)
+        {
             var record = CaptureWindowRecord(
                 observed,
                 explorerSessions,
